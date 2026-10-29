@@ -192,6 +192,8 @@ func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 
 	r.GET("/t/:tenant_id/.well-known/openid-configuration", oauthHandler.Discover)
 	r.GET("/.well-known/openid-configuration", oauthHandler.Discover)
+	r.GET("/t/:tenant_id/.well-known/jwks.json", oauthHandler.Jwks)
+	r.GET("/.well-known/jwks.json", oauthHandler.Jwks)
 	r.GET("/t/:tenant_id/oauth2/auth", oauthHandler.Authorize)
 	r.GET("/oauth2/auth", oauthHandler.Authorize)
 	r.POST("/t/:tenant_id/oauth2/token", oauthHandler.Token)
