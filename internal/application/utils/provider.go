@@ -6,7 +6,9 @@ import (
 	"sync"
 
 	"github.com/Shyntr/shyntr/internal/adapters/iam"
+	"github.com/Shyntr/shyntr/internal/adapters/iam/tokenexchange"
 	"github.com/Shyntr/shyntr/internal/application/port"
+	"github.com/Shyntr/shyntr/pkg/consts"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -62,6 +64,7 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 		HMACSHAStrategy: hmacStrategy,
 		Config:          tenantConfig,
 	}
+	tenantIssuer := baseURL + "/t/" + tenantID
 	oauth2Provider := compose.Compose(
 		tenantConfig,
 		store,
@@ -78,6 +81,8 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 		compose.OAuth2PKCEFactory,
 		compose.OpenIDConnectExplicitFactory,
 		compose.OpenIDConnectRefreshFactory,
+		// RFC 8693 token exchange (design study S1); tenant routes only.
+		tokenexchange.NewFactory(tenantIssuer, signer, tokenexchange.IsTenantRouteFromContext(consts.ContextKeyTenantRoute)),
 	)
 
 	p.tenantFosite.Store(tenantID, oauth2Provider)

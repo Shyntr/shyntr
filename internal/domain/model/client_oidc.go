@@ -2,9 +2,20 @@ package model
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+)
+
+const (
+	// GrantTypeTokenExchange is the RFC 8693 grant type URN.
+	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	// ExchangeDefaultMaxTTL is the lifetime of an exchanged token when the client sets none.
+	ExchangeDefaultMaxTTL = 300 * time.Second
+	// ExchangeHardMaxTTL is the upper bound a client may configure for exchanged tokens.
+	ExchangeHardMaxTTL = 3600 * time.Second
 )
 
 type OAuth2Client struct {
@@ -34,6 +45,8 @@ type OAuth2Client struct {
 	AccessTokenLifespan         string              `json:"access_token_lifespan,omitempty"`
 	IDTokenLifespan             string              `json:"id_token_lifespan,omitempty"`
 	RefreshTokenLifespan        string              `json:"refresh_token_lifespan,omitempty"`
+	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty"`
+	ExchangeAllowedAudiences    []string            `json:"exchange_allowed_audiences"`
 	CreatedAt                   time.Time           `json:"created_at"`
 	UpdatedAt                   time.Time           `json:"updated_at,omitempty"`
 }
@@ -73,5 +86,30 @@ func (c *OAuth2Client) Validate() error {
 		return errors.New("at least one redirect_uri is required")
 	}
 
+	if _, err := c.ExchangeMaxTTLDuration(); err != nil {
+		return err
+	}
+	for _, aud := range c.ExchangeAllowedAudiences {
+		if strings.TrimSpace(aud) == "" {
+			return errors.New("exchange_allowed_audiences must not contain empty values")
+		}
+	}
+
 	return nil
+}
+
+// ExchangeMaxTTLDuration returns the configured lifetime for exchanged tokens, or
+// ExchangeDefaultMaxTTL when unset. It is bounded by ExchangeHardMaxTTL.
+func (c *OAuth2Client) ExchangeMaxTTLDuration() (time.Duration, error) {
+	if strings.TrimSpace(c.ExchangeMaxTTL) == "" {
+		return ExchangeDefaultMaxTTL, nil
+	}
+	d, err := time.ParseDuration(c.ExchangeMaxTTL)
+	if err != nil {
+		return 0, fmt.Errorf("exchange_max_ttl is not a valid duration: %w", err)
+	}
+	if d <= 0 || d > ExchangeHardMaxTTL {
+		return 0, fmt.Errorf("exchange_max_ttl must be within (0, %s]", ExchangeHardMaxTTL)
+	}
+	return d, nil
 }

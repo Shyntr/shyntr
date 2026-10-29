@@ -450,6 +450,7 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 
 	fositeEngine := h.Provider.GetFosite(tenantID)
 	ctx := context.WithValue(c.Request.Context(), consts.ContextKeyTenantID, tenantID)
+	ctx = context.WithValue(ctx, consts.ContextKeyTenantRoute, c.Param(consts.ContextKeyTenantID) != "")
 	emptySession := model.NewJWTSession("", "")
 	ar, err := fositeEngine.NewAccessRequest(ctx, c.Request, emptySession)
 	if err != nil {
@@ -903,6 +904,16 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 	issuer := h.getIssuer(c)
 	makeURL := func(path string) string { return issuer + path }
 
+	grantTypes := []string{
+		"authorization_code",
+		"refresh_token",
+		"client_credentials",
+	}
+	if c.Param(consts.ContextKeyTenantID) != "" {
+		// RFC 8693 token exchange is served on tenant-scoped token endpoints only.
+		grantTypes = append(grantTypes, model.GrantTypeTokenExchange)
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"issuer":                 issuer,
 		"authorization_endpoint": makeURL("/oauth2/auth"),
@@ -919,11 +930,7 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 
 		"response_modes_supported": []string{"query", "form_post"},
 
-		"grant_types_supported": []string{
-			"authorization_code",
-			"refresh_token",
-			"client_credentials",
-		},
+		"grant_types_supported": grantTypes,
 
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},

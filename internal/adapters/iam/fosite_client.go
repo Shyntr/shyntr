@@ -2,6 +2,7 @@ package iam
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	josev3 "github.com/go-jose/go-jose/v3"
@@ -25,6 +26,14 @@ type ExtendedClient struct {
 	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method,omitempty"`
 
 	ResponseModes []fosite.ResponseModeType
+
+	// ExchangeMaxTTL bounds the lifetime of tokens issued through the RFC 8693
+	// token-exchange grant; zero means model.ExchangeDefaultMaxTTL.
+	ExchangeMaxTTL time.Duration `json:"exchange_max_ttl,omitempty"`
+
+	// ExchangeAllowedAudiences is the restrict-only audience allow-list for the
+	// token-exchange grant; empty means the grant is refused for this client.
+	ExchangeAllowedAudiences []string `json:"exchange_allowed_audiences,omitempty"`
 }
 
 var _ fosite.Client = (*ExtendedClient)(nil)
@@ -67,6 +76,19 @@ func (c *ExtendedClient) GetTokenEndpointAuthMethod() string {
 	return c.TokenEndpointAuthMethod
 }
 
+// GetExchangeMaxTTL returns the effective lifetime bound for exchanged tokens.
+func (c *ExtendedClient) GetExchangeMaxTTL() time.Duration {
+	if c.ExchangeMaxTTL <= 0 {
+		return model.ExchangeDefaultMaxTTL
+	}
+	return c.ExchangeMaxTTL
+}
+
+// GetExchangeAllowedAudiences returns the audience allow-list for exchanged tokens.
+func (c *ExtendedClient) GetExchangeAllowedAudiences() []string {
+	return c.ExchangeAllowedAudiences
+}
+
 func (c *ExtendedClient) GetResponseModes() []fosite.ResponseModeType {
 	if len(c.ResponseModes) == 0 {
 		return []fosite.ResponseModeType{
@@ -95,6 +117,12 @@ func toResponseModeTypes(modes []string) []fosite.ResponseModeType {
 }
 
 func ToFositeClient(c *model.OAuth2Client) fosite.Client {
+	exchangeTTL, err := c.ExchangeMaxTTLDuration()
+	if err != nil {
+		// Validate() rejects invalid values at write time; fall back to the default
+		// rather than widening the bound for a row that predates validation.
+		exchangeTTL = model.ExchangeDefaultMaxTTL
+	}
 	return &ExtendedClient{
 		DefaultClient: &fosite.DefaultClient{
 			ID:            c.ID,
@@ -113,5 +141,7 @@ func ToFositeClient(c *model.OAuth2Client) fosite.Client {
 		PostLogoutRedirectURIs:      c.PostLogoutRedirectURIs,
 		TokenEndpointAuthMethod:     c.TokenEndpointAuthMethod,
 		ResponseModes:               toResponseModeTypes(c.ResponseModes),
+		ExchangeMaxTTL:              exchangeTTL,
+		ExchangeAllowedAudiences:    c.ExchangeAllowedAudiences,
 	}
 }

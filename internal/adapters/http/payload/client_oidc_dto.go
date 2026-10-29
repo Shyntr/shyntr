@@ -27,6 +27,8 @@ type CreateOAuth2ClientRequest struct {
 	JwksURI                     string              `json:"jwks_uri,omitempty" example:"https://app.example.com/.well-known/jwks.json"`
 	IDTokenEncryptedResponseAlg string              `json:"id_token_encrypted_response_alg,omitempty" example:"RSA-OAEP-256"`
 	IDTokenEncryptedResponseEnc string              `json:"id_token_encrypted_response_enc,omitempty" example:"A256GCM"`
+	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty" example:"300s"`
+	ExchangeAllowedAudiences    []string            `json:"exchange_allowed_audiences,omitempty" example:"https://api.example.com"`
 }
 
 type OAuth2ClientResponse struct {
@@ -50,6 +52,8 @@ type OAuth2ClientResponse struct {
 	AccessTokenLifespan         string              `json:"access_token_lifespan,omitempty" example:"1h"`
 	RefreshTokenLifespan        string              `json:"refresh_token_lifespan,omitempty" example:"720h"`
 	IDTokenLifespan             string              `json:"id_token_lifespan,omitempty" example:"1h"`
+	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty" example:"300s"`
+	ExchangeAllowedAudiences    []string            `json:"exchange_allowed_audiences,omitempty" example:"https://api.example.com"`
 	SubjectType                 string              `json:"subject_type" example:"public"`
 	JWKS                        *jose.JSONWebKeySet `json:"jwks,omitempty" swaggertype:"object"`
 	JwksURI                     string              `json:"jwks_uri,omitempty" example:"https://app.example.com/.well-known/jwks.json"`
@@ -82,6 +86,8 @@ func (req *CreateOAuth2ClientRequest) ToDomain() *model.OAuth2Client {
 		JwksURI:                     req.JwksURI,
 		IDTokenEncryptedResponseAlg: req.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: req.IDTokenEncryptedResponseEnc,
+		ExchangeMaxTTL:              req.ExchangeMaxTTL,
+		ExchangeAllowedAudiences:    req.ExchangeAllowedAudiences,
 	}
 }
 
@@ -112,6 +118,8 @@ func FromDomainOAuth2Client(c *model.OAuth2Client) *OAuth2ClientResponse {
 		AccessTokenLifespan:         c.AccessTokenLifespan,
 		RefreshTokenLifespan:        c.RefreshTokenLifespan,
 		IDTokenLifespan:             c.IDTokenLifespan,
+		ExchangeMaxTTL:              c.ExchangeMaxTTL,
+		ExchangeAllowedAudiences:    c.ExchangeAllowedAudiences,
 		CreatedAt:                   c.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		UpdatedAt:                   c.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 	}
