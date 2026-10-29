@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/Shyntr/shyntr/internal/domain/model"
+	"github.com/Shyntr/shyntr/pkg/tenant"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/oauth2"
+	"github.com/ory/fosite/handler/openid"
 	fositejwt "github.com/ory/fosite/token/jwt"
 )
 
@@ -163,6 +165,19 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	if !ok {
 		return fosite.ErrServerError.WithHint("The token endpoint session is not a JWT session.")
 	}
+	if session.DefaultSession == nil {
+		session.DefaultSession = &openid.DefaultSession{}
+	}
+	if session.JWTClaims == nil || session.JWTClaims.Extra == nil {
+		session.JWTClaims = &fositejwt.JWTClaims{Extra: make(map[string]interface{})}
+	}
+
+	// The route tenant is authoritative (security model §2.1); the subject token's
+	// own tenant_id is never copied.
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return fosite.ErrServerError.WithHint("The tenant context is missing.")
+	}
 
 	now := time.Now().UTC()
 	ttl := client.GetExchangeMaxTTL()
@@ -183,9 +198,7 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	session.JWTClaims.NotBefore = now
 	session.JWTClaims.Extra["client_id"] = client.GetID()
 	session.JWTClaims.Extra[claimAct] = act
-	if subject.tenantID != "" {
-		session.JWTClaims.Extra["tenant_id"] = subject.tenantID
-	}
+	session.JWTClaims.Extra["tenant_id"] = tenantID
 	session.SetExpiresAt(fosite.AccessToken, now.Add(ttl))
 
 	for _, s := range granted {
@@ -219,10 +232,9 @@ func (h *Handler) PopulateTokenEndpointResponse(ctx context.Context, requester f
 // subjectClaims is what the handler keeps from a verified subject token. Nothing
 // else is copied into the issued token in this slice.
 type subjectClaims struct {
-	sub      string
-	tenantID string
-	scopes   []string
-	act      map[string]interface{}
+	sub    string
+	scopes []string
+	act    map[string]interface{}
 }
 
 func (h *Handler) verifySubjectToken(ctx context.Context, raw string) (*subjectClaims, error) {
@@ -248,7 +260,6 @@ func (h *Handler) verifySubjectToken(ctx context.Context, raw string) (*subjectC
 	if out.sub, _ = claims["sub"].(string); strings.TrimSpace(out.sub) == "" {
 		return nil, refuse("The 'subject_token' carries no subject.")
 	}
-	out.tenantID, _ = claims["tenant_id"].(string)
 	out.scopes = scopesFromClaims(claims)
 	if act, ok := claims[claimAct].(map[string]interface{}); ok && len(act) > 0 {
 		out.act = act
