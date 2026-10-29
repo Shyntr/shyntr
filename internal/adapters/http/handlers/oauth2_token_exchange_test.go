@@ -252,6 +252,23 @@ func TestOIDCE2E_CoreFlow_TokenExchange_Refusals(t *testing.T) {
 		requireOAuth2Error(t, rec, body, "invalid_request")
 	})
 
+	t.Run("revoked subject token -> invalid_request", func(t *testing.T) {
+		_, revokable, _ := mintTenantAToken(t, env)
+
+		// The owning (public) client revokes its own token through the RFC 7009 endpoint.
+		revokeForm := url.Values{}
+		revokeForm.Set("token", revokable)
+		revokeForm.Set("token_type_hint", "access_token")
+		revokeForm.Set("client_id", "oidc-client-a")
+		revokeResp := serveRequest(t, env.router, http.MethodPost, "/t/tenant-a/oauth2/revoke", strings.NewReader(revokeForm.Encode()), map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+		})
+		require.Equal(t, http.StatusOK, revokeResp.Code, revokeResp.Body.String())
+
+		rec, body := postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(revokable, exchangeAudienceA))
+		requireOAuth2Error(t, rec, body, "invalid_request")
+	})
+
 	t.Run("unsupported subject_token_type -> invalid_request", func(t *testing.T) {
 		form := exchangeForm(subjectToken, exchangeAudienceA)
 		form.Set("subject_token_type", "urn:ietf:params:oauth:token-type:saml2")

@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	"github.com/stretchr/testify/assert"
@@ -288,6 +289,45 @@ func TestOAuth2Client_Validate(t *testing.T) {
 			},
 			wantErr: "at least one redirect_uri is required",
 		},
+		{
+			name: "exchange_max_ttl above the hard bound",
+			client: model.OAuth2Client{
+				TenantID:                "tnt",
+				Public:                  true,
+				TokenEndpointAuthMethod: "none",
+				RedirectURIs:            []string{"http://localhost/cb"},
+				GrantTypes:              []string{"authorization_code"},
+				ResponseTypes:           []string{"code"},
+				ExchangeMaxTTL:          "2h",
+			},
+			wantErr: "exchange_max_ttl must be within (0, 1h0m0s]",
+		},
+		{
+			name: "exchange_max_ttl not a duration",
+			client: model.OAuth2Client{
+				TenantID:                "tnt",
+				Public:                  true,
+				TokenEndpointAuthMethod: "none",
+				RedirectURIs:            []string{"http://localhost/cb"},
+				GrantTypes:              []string{"authorization_code"},
+				ResponseTypes:           []string{"code"},
+				ExchangeMaxTTL:          "five minutes",
+			},
+			wantErr: "exchange_max_ttl is not a valid duration: time: invalid duration \"five minutes\"",
+		},
+		{
+			name: "exchange_allowed_audiences with an empty entry",
+			client: model.OAuth2Client{
+				TenantID:                 "tnt",
+				Public:                   true,
+				TokenEndpointAuthMethod:  "none",
+				RedirectURIs:             []string{"http://localhost/cb"},
+				GrantTypes:               []string{"authorization_code"},
+				ResponseTypes:            []string{"code"},
+				ExchangeAllowedAudiences: []string{"https://api.example.test", " "},
+			},
+			wantErr: "exchange_allowed_audiences must not contain empty values",
+		},
 	}
 
 	for _, tc := range cases {
@@ -475,4 +515,32 @@ func TestAuditLog_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOAuth2Client_Validate_NormalisesExchangeMaxTTL guards the reset path: an empty
+// exchange_max_ttl must be persisted as the effective default, never as "", because
+// the repository update skips zero-valued fields.
+func TestOAuth2Client_Validate_NormalisesExchangeMaxTTL(t *testing.T) {
+	base := func(ttl string) model.OAuth2Client {
+		return model.OAuth2Client{
+			TenantID:                "tnt",
+			Public:                  true,
+			TokenEndpointAuthMethod: "none",
+			RedirectURIs:            []string{"http://localhost/cb"},
+			GrantTypes:              []string{"authorization_code"},
+			ResponseTypes:           []string{"code"},
+			ExchangeMaxTTL:          ttl,
+		}
+	}
+
+	c := base("")
+	require.NoError(t, c.Validate())
+	assert.Equal(t, model.ExchangeDefaultMaxTTL.String(), c.ExchangeMaxTTL)
+
+	c = base("120s")
+	require.NoError(t, c.Validate())
+	assert.Equal(t, "2m0s", c.ExchangeMaxTTL)
+	d, err := c.ExchangeMaxTTLDuration()
+	require.NoError(t, err)
+	assert.Equal(t, 120*time.Second, d)
 }

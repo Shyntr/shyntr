@@ -147,6 +147,9 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	if err != nil {
 		return err
 	}
+	if err := h.requireActiveSubjectSession(ctx, subjectToken); err != nil {
+		return err
+	}
 
 	// Scope: never wider than both the subject token and the client allow-list.
 	// A requested scope must be inside that intersection.
@@ -265,6 +268,21 @@ func (h *Handler) verifySubjectToken(ctx context.Context, raw string) (*subjectC
 		out.act = act
 	}
 	return out, nil
+}
+
+// requireActiveSubjectSession refuses a subject token whose stored session is gone or
+// inactive. The JWT signature says nothing about revocation; the tenant-scoped session
+// row does (FositeStore.RevokeAccessToken marks it inactive), and introspection already
+// enforces it. The exchange must not become a way around /oauth2/revoke.
+func (h *Handler) requireActiveSubjectSession(ctx context.Context, raw string) error {
+	signature := h.Helper.AccessTokenStrategy.AccessTokenSignature(ctx, raw)
+	if signature == "" {
+		return fosite.ErrInvalidRequest.WithHint("The 'subject_token' has no verifiable signature.")
+	}
+	if _, err := h.Helper.AccessTokenStorage.GetAccessTokenSession(ctx, signature, model.NewJWTSession("", "")); err != nil {
+		return fosite.ErrInvalidRequest.WithHint("The 'subject_token' is not an active token of this tenant (unknown, expired or revoked).")
+	}
+	return nil
 }
 
 // scopesFromClaims reads the scope from the "scp" list (fosite default) or the

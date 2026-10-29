@@ -86,9 +86,14 @@ func (c *OAuth2Client) Validate() error {
 		return errors.New("at least one redirect_uri is required")
 	}
 
-	if _, err := c.ExchangeMaxTTLDuration(); err != nil {
+	ttl, err := c.ExchangeMaxTTLDuration()
+	if err != nil {
 		return err
 	}
+	// Store the effective value, never the empty string: the repository updates with
+	// GORM's zero-value-skipping Updates, so an explicit reset to the default would
+	// otherwise leave the previous value in place.
+	c.ExchangeMaxTTL = ttl.String()
 	for _, aud := range c.ExchangeAllowedAudiences {
 		if strings.TrimSpace(aud) == "" {
 			return errors.New("exchange_allowed_audiences must not contain empty values")
