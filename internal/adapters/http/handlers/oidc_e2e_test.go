@@ -987,11 +987,6 @@ func TestOIDCE2E_FederationCallback_ResumesOriginalFlow(t *testing.T) {
 	callbackQuery := parseLocationQuery(t, callbackLoc)
 	code := callbackQuery.Get("code")
 	require.NotEmpty(t, code)
-
-	if beforeTokenExchange != nil {
-		beforeTokenExchange()
-	}
-
 	tokenForm := url.Values{}
 	tokenForm.Set("grant_type", "authorization_code")
 	tokenForm.Set("client_id", "oidc-client-a")
