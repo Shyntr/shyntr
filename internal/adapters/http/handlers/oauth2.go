@@ -338,9 +338,7 @@ func (h *OAuth2Handler) Authorize(c *gin.Context) {
 			ExpiresAt:   now.Add(idTokenLife),
 			Extra:       map[string]interface{}{"client_id": clientID, "auth_time": time.Now().Unix(), "amr": []string{"pwd"}},
 		},
-		Headers: &fositejwt.Headers{
-			Extra: map[string]interface{}{"kid": consts.SigningKeyID},
-		},
+		Headers:   &fositejwt.Headers{Extra: make(map[string]interface{})},
 		Subject:   userID,
 		ExpiresAt: make(map[fosite.TokenType]time.Time),
 	}

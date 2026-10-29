@@ -4,9 +4,6 @@ const (
 	// Session Cookie Name
 	SessionCookieName = "shyntr_session"
 
-	// Key IDs
-	SigningKeyID = "shyntr-key-1"
-
 	// Context Keys
 	ContextKeyTenantID      = "tenant_id"
 	ContextKeyClientIP      = "client_ip"

@@ -45,6 +45,9 @@ type AttributeMappingRule struct {
 	Value        string   `json:"value,omitempty"`
 }
 
+// AccessTokenJWTType is the JOSE "typ" of a JWT access token (RFC 9068 §2.1).
+const AccessTokenJWTType = "at+jwt"
+
 // JWTSession represents explicitly stored JWT states if required by custom flows or specific Fosite implementations.
 type JWTSession struct {
 	*openid.DefaultSession
@@ -63,7 +66,7 @@ func NewJWTSession(subject string, familyID string) *JWTSession {
 			Subject: subject,
 		},
 		JWTClaims:     &jwt.JWTClaims{Subject: subject, Extra: make(map[string]interface{})},
-		JWTHeader:     &jwt.Headers{Extra: make(map[string]interface{})},
+		JWTHeader:     &jwt.Headers{Extra: map[string]interface{}{"typ": AccessTokenJWTType}},
 		TokenFamilyID: familyID,
 	}
 }

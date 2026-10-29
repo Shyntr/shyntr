@@ -192,6 +192,8 @@ func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 
 	r.GET("/t/:tenant_id/.well-known/openid-configuration", oauthHandler.Discover)
 	r.GET("/.well-known/openid-configuration", oauthHandler.Discover)
+	r.GET("/t/:tenant_id/.well-known/jwks.json", oauthHandler.Jwks)
+	r.GET("/.well-known/jwks.json", oauthHandler.Jwks)
 	r.GET("/t/:tenant_id/oauth2/auth", oauthHandler.Authorize)
 	r.GET("/oauth2/auth", oauthHandler.Authorize)
 	r.POST("/t/:tenant_id/oauth2/token", oauthHandler.Token)
@@ -555,6 +557,13 @@ func mintTenantAToken(t *testing.T, env *oidcE2EEnv) (code string, accessToken s
 
 func mintTenantATokenWithLoginPayload(t *testing.T, env *oidcE2EEnv, loginPayload []byte, scope string) (code string, accessToken string, idToken string) {
 	t.Helper()
+	return mintTenantATokenWithHook(t, env, loginPayload, scope, nil)
+}
+
+// mintTenantATokenWithHook runs the authorization-code flow and, when beforeTokenExchange
+// is set, calls it after the code has been issued and before it is exchanged.
+func mintTenantATokenWithHook(t *testing.T, env *oidcE2EEnv, loginPayload []byte, scope string, beforeTokenExchange func()) (code string, accessToken string, idToken string) {
+	t.Helper()
 
 	codeVerifier := "e2e-code-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
 	codeChallenge := pkceS256Challenge(codeVerifier)
@@ -634,6 +643,10 @@ func mintTenantATokenWithLoginPayload(t *testing.T, env *oidcE2EEnv, loginPayloa
 		code = fragmentQuery.Get("code")
 	}
 	require.NotEmpty(t, code)
+
+	if beforeTokenExchange != nil {
+		beforeTokenExchange()
+	}
 
 	tokenForm := url.Values{}
 	tokenForm.Set("grant_type", "authorization_code")
