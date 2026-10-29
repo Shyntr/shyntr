@@ -557,6 +557,13 @@ func mintTenantAToken(t *testing.T, env *oidcE2EEnv) (code string, accessToken s
 
 func mintTenantATokenWithLoginPayload(t *testing.T, env *oidcE2EEnv, loginPayload []byte, scope string) (code string, accessToken string, idToken string) {
 	t.Helper()
+	return mintTenantATokenWithHook(t, env, loginPayload, scope, nil)
+}
+
+// mintTenantATokenWithHook runs the authorization-code flow and, when beforeTokenExchange
+// is set, calls it after the code has been issued and before it is exchanged.
+func mintTenantATokenWithHook(t *testing.T, env *oidcE2EEnv, loginPayload []byte, scope string, beforeTokenExchange func()) (code string, accessToken string, idToken string) {
+	t.Helper()
 
 	codeVerifier := "e2e-code-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"
 	codeChallenge := pkceS256Challenge(codeVerifier)
@@ -636,6 +643,10 @@ func mintTenantATokenWithLoginPayload(t *testing.T, env *oidcE2EEnv, loginPayloa
 		code = fragmentQuery.Get("code")
 	}
 	require.NotEmpty(t, code)
+
+	if beforeTokenExchange != nil {
+		beforeTokenExchange()
+	}
 
 	tokenForm := url.Values{}
 	tokenForm.Set("grant_type", "authorization_code")
@@ -976,6 +987,10 @@ func TestOIDCE2E_FederationCallback_ResumesOriginalFlow(t *testing.T) {
 	callbackQuery := parseLocationQuery(t, callbackLoc)
 	code := callbackQuery.Get("code")
 	require.NotEmpty(t, code)
+
+	if beforeTokenExchange != nil {
+		beforeTokenExchange()
+	}
 
 	tokenForm := url.Values{}
 	tokenForm.Set("grant_type", "authorization_code")

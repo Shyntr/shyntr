@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -61,48 +60,6 @@ func getEffectiveLifespan(clientVal, globalVal string, fallback time.Duration) t
 		}
 	}
 	return fallback
-}
-
-// accessTokenJWTType is the RFC 9068 §2.1 media type for JWT access tokens.
-const accessTokenJWTType = "at+jwt"
-
-// stampSigningHeaders sets the JOSE headers of the ID token and the JWT access
-// token from the currently active signing key, so the emitted "kid" is always
-// the one published in the JWKS for the key that signs the token. It is called
-// at issuance time: fosite reads these headers when it signs, and the active
-// key may have rotated between the authorization request and the token request.
-func (h *OAuth2Handler) stampSigningHeaders(ctx context.Context, session *model.JWTSession) error {
-	if session == nil {
-		return nil
-	}
-
-	_, kid, err := h.KeyMgr.GetActivePrivateKey(ctx, "sig")
-	if err != nil {
-		return err
-	}
-	if kid == "" {
-		return errors.New("active signing key has an empty kid")
-	}
-
-	if session.DefaultSession == nil {
-		session.DefaultSession = &openid.DefaultSession{}
-	}
-	if session.DefaultSession.Headers == nil {
-		session.DefaultSession.Headers = &fositejwt.Headers{}
-	}
-	if session.DefaultSession.Headers.Extra == nil {
-		session.DefaultSession.Headers.Extra = make(map[string]interface{})
-	}
-	session.DefaultSession.Headers.Extra["kid"] = kid
-
-	accessHeader := session.GetJWTHeader()
-	if accessHeader.Extra == nil {
-		accessHeader.Extra = make(map[string]interface{})
-	}
-	accessHeader.Extra["kid"] = kid
-	accessHeader.Extra["typ"] = accessTokenJWTType
-
-	return nil
 }
 
 func (h *OAuth2Handler) resolveTenantID(c *gin.Context) string {
@@ -386,12 +343,6 @@ func (h *OAuth2Handler) Authorize(c *gin.Context) {
 		ExpiresAt: make(map[fosite.TokenType]time.Time),
 	}
 
-	if err := h.stampSigningHeaders(ctx, session); err != nil {
-		logger.FromGin(c).Error("Failed to resolve active signing key", zap.Error(err))
-		h.Provider.GetFosite(tenantID).WriteAuthorizeError(ctx, c.Writer, ar, fosite.ErrServerError.WithHint("The signing key could not be resolved."))
-		return
-	}
-
 	session.ExpiresAt[fosite.AccessToken] = now.Add(accessTokenLife)
 	session.JWTClaims.Issuer = issuer
 	session.JWTClaims.Subject = userID
@@ -518,17 +469,6 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 		logger.FromGin(c).Warn("Tenant mismatch detected", zap.String("client_id", ar.GetClient().GetID()), zap.String(consts.ContextKeyTenantID, tenantID))
 		fositeEngine.WriteAccessError(ctx, c.Writer, ar, fosite.ErrInvalidClient)
 		return
-	}
-
-	// Re-stamp the signing headers at issuance time. For authorization_code and
-	// refresh_token grants the session was restored from storage and carries the
-	// kid resolved at authorization time; for client_credentials it is empty.
-	if jwtSession, ok := ar.GetSession().(*model.JWTSession); ok {
-		if err := h.stampSigningHeaders(ctx, jwtSession); err != nil {
-			logger.FromGin(c).Error("Failed to resolve active signing key", zap.Error(err))
-			fositeEngine.WriteAccessError(ctx, c.Writer, ar, fosite.ErrServerError.WithHint("The signing key could not be resolved."))
-			return
-		}
 	}
 
 	response, err := fositeEngine.NewAccessResponse(ctx, ar)

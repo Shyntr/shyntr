@@ -9,7 +9,8 @@ import (
 	"github.com/Shyntr/shyntr/internal/application/port"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
-	fositejwt "github.com/ory/fosite/token/jwt"
+	"github.com/ory/fosite/handler/oauth2"
+	"github.com/ory/fosite/handler/openid"
 	"gorm.io/gorm"
 )
 
@@ -44,22 +45,30 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 	tenantConfig.TokenURL = baseURL + "/t/" + tenantID + "/oauth2/token"
 
 	store := iam.NewFositeStore(p.db, p.clientRepo, p.jtiRepo)
-	keyGetter := func(ctx context.Context) (interface{}, error) {
-		privKey, _, err := p.keyMgr.GetActivePrivateKey(ctx, "sig")
+	// One lookup yields both the signing key and its JWKS kid, so every JWT fosite
+	// signs (ID token, JWT access token) carries the kid of the key that signed it,
+	// whatever the stored session says. See iam.KidSigner.
+	activeKey := func(ctx context.Context) (interface{}, string, error) {
+		privKey, kid, err := p.keyMgr.GetActivePrivateKey(ctx, "sig")
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return privKey, nil
+		return privKey, kid, nil
 	}
+	signer := &iam.KidSigner{GetActiveKey: activeKey}
 	hmacStrategy := compose.NewOAuth2HMACStrategy(tenantConfig)
-	jwtStrategy := compose.NewOAuth2JWTStrategy(keyGetter, hmacStrategy, tenantConfig)
+	jwtStrategy := &oauth2.DefaultJWTStrategy{
+		Signer:          signer,
+		HMACSHAStrategy: hmacStrategy,
+		Config:          tenantConfig,
+	}
 	oauth2Provider := compose.Compose(
 		tenantConfig,
 		store,
 		&compose.CommonStrategy{
 			CoreStrategy:               jwtStrategy,
-			OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(keyGetter, tenantConfig),
-			Signer:                     &fositejwt.DefaultSigner{GetPrivateKey: keyGetter},
+			OpenIDConnectTokenStrategy: &openid.DefaultStrategy{Signer: signer, Config: tenantConfig},
+			Signer:                     signer,
 		},
 		compose.OAuth2AuthorizeExplicitFactory,
 		compose.OAuth2ClientCredentialsGrantFactory,
