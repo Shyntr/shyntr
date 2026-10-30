@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Shyntr/shyntr/internal/domain/model"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -543,4 +544,96 @@ func TestOAuth2Client_Validate_NormalisesExchangeMaxTTL(t *testing.T) {
 	d, err := c.ExchangeMaxTTLDuration()
 	require.NoError(t, err)
 	assert.Equal(t, 120*time.Second, d)
+}
+
+// ---------------------------------------------------------------------------
+// OAuth2Client.Validate(): client_kind (design study S3)
+// ---------------------------------------------------------------------------
+
+func workloadClient(mutate func(c *model.OAuth2Client)) model.OAuth2Client {
+	c := model.OAuth2Client{
+		TenantID:                "tnt",
+		ClientKind:              model.ClientKindWorkload,
+		TokenEndpointAuthMethod: "private_key_jwt",
+		GrantTypes:              []string{"client_credentials", model.GrantTypeTokenExchange},
+		JwksURI:                 "https://workload.example/jwks.json",
+	}
+	if mutate != nil {
+		mutate(&c)
+	}
+	return c
+}
+
+func TestOAuth2Client_Validate_Workload(t *testing.T) {
+	cases := []struct {
+		name    string
+		client  model.OAuth2Client
+		wantErr string
+	}{
+		{name: "accepted without secret and redirect", client: workloadClient(nil)},
+		{name: "accepted with inline jwks", client: workloadClient(func(c *model.OAuth2Client) {
+			c.JwksURI = ""
+			c.JSONWebKeys = &jose.JSONWebKeySet{}
+		})},
+		{name: "refused with a secret", client: workloadClient(func(c *model.OAuth2Client) { c.Secret = "hashed" }),
+			wantErr: "workload clients cannot have a client_secret"},
+		{name: "refused with a redirect uri", client: workloadClient(func(c *model.OAuth2Client) { c.RedirectURIs = []string{"http://x/cb"} }),
+			wantErr: "workload clients cannot have redirect_uris"},
+		{name: "refused with response_types", client: workloadClient(func(c *model.OAuth2Client) { c.ResponseTypes = []string{"code"} }),
+			wantErr: "workload clients cannot have response_types"},
+		{name: "refused with authorization_code", client: workloadClient(func(c *model.OAuth2Client) { c.GrantTypes = []string{"authorization_code"} }),
+			wantErr: "workload clients may only use grant types client_credentials and " + model.GrantTypeTokenExchange},
+		{name: "refused without grant types", client: workloadClient(func(c *model.OAuth2Client) { c.GrantTypes = nil }),
+			wantErr: "workload clients must list at least one grant_type"},
+		{name: "refused with tls_client_auth (S4)", client: workloadClient(func(c *model.OAuth2Client) { c.TokenEndpointAuthMethod = "tls_client_auth" }),
+			wantErr: "workload clients cannot use tls_client_auth yet (mTLS client authentication is design study slice S4)"},
+		{name: "refused with client_secret_basic", client: workloadClient(func(c *model.OAuth2Client) { c.TokenEndpointAuthMethod = "client_secret_basic" }),
+			wantErr: "workload clients must use token_endpoint_auth_method 'private_key_jwt'"},
+		{name: "refused without keys", client: workloadClient(func(c *model.OAuth2Client) { c.JwksURI = "" }),
+			wantErr: "workload clients require a registered jwks or jwks_uri"},
+		{name: "refused when public=true", client: workloadClient(func(c *model.OAuth2Client) { c.Public = true }),
+			wantErr: "client_kind WORKLOAD requires public=false"},
+		{name: "unknown kind refused", client: workloadClient(func(c *model.OAuth2Client) { c.ClientKind = "ROBOT" }),
+			wantErr: `client_kind "ROBOT" is not one of CONFIDENTIAL, PUBLIC, WORKLOAD`},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.client.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				assert.False(t, tc.client.EnforcePKCE, "PKCE is not applicable to a workload")
+				assert.Equal(t, model.ClientKindWorkload, tc.client.ClientKind)
+			} else {
+				require.Error(t, err)
+				assert.Equal(t, tc.wantErr, err.Error())
+			}
+		})
+	}
+}
+
+func TestOAuth2Client_Validate_KindNormalisation(t *testing.T) {
+	pub := model.OAuth2Client{TenantID: "tnt", Public: true, TokenEndpointAuthMethod: "none",
+		RedirectURIs: []string{"http://x/cb"}, GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}}
+	require.NoError(t, pub.Validate())
+	assert.Equal(t, model.ClientKindPublic, pub.ClientKind, "legacy public=true derives PUBLIC")
+
+	conf := model.OAuth2Client{TenantID: "tnt", Secret: "hashed", TokenEndpointAuthMethod: "client_secret_basic",
+		RedirectURIs: []string{"http://x/cb"}, GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}}
+	require.NoError(t, conf.Validate())
+	assert.Equal(t, model.ClientKindConfidential, conf.ClientKind, "legacy public=false derives CONFIDENTIAL")
+	assert.True(t, conf.EnforcePKCE, "existing forcing untouched for non-workload kinds")
+
+	contradiction := pub
+	contradiction.ClientKind = model.ClientKindConfidential
+	err := contradiction.Validate()
+	require.Error(t, err)
+	assert.Equal(t, "client_kind CONFIDENTIAL requires public=false", err.Error())
+
+	contradiction2 := conf
+	contradiction2.ClientKind = model.ClientKindPublic
+	err = contradiction2.Validate()
+	require.Error(t, err)
+	assert.Equal(t, "client_kind PUBLIC requires public=true", err.Error())
 }

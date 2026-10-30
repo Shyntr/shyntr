@@ -433,7 +433,14 @@ func (u *oauth2ClientUseCase) CreateClient(ctx context.Context, client *model.OA
 
 	// Handle Secret Generation and Hashing
 	returnedSecret := ""
-	if !client.Public {
+	if client.IsWorkload() {
+		// A workload authenticates with private_key_jwt only: never mint a secret for
+		// it, and refuse one that was supplied so Validate() can report it.
+		if unhashedSecret != "" {
+			return nil, "", errors.New("workload clients cannot have a client_secret")
+		}
+		client.Secret = ""
+	} else if !client.Public {
 		if unhashedSecret == "" {
 			unhashedSecret, _ = utils.GenerateRandomHex(16)
 		}
@@ -453,7 +460,7 @@ func (u *oauth2ClientUseCase) CreateClient(ctx context.Context, client *model.OA
 	if len(client.ResponseModes) == 0 {
 		client.ResponseModes = []string{"query", "fragment", "form_post"}
 	}
-	if len(client.GrantTypes) == 0 {
+	if len(client.GrantTypes) == 0 && !client.IsWorkload() {
 		client.GrantTypes = []string{"authorization_code", "refresh_token"}
 	}
 
@@ -491,7 +498,14 @@ func (u *oauth2ClientUseCase) UpdateClient(ctx context.Context, client *model.OA
 
 	// Handle Secret Generation and Hashing
 	returnedSecret := ""
-	if !client.Public {
+	if client.IsWorkload() {
+		// A workload authenticates with private_key_jwt only: never mint a secret for
+		// it, and refuse one that was supplied so Validate() can report it.
+		if unhashedSecret != "" {
+			return nil, "", errors.New("workload clients cannot have a client_secret")
+		}
+		client.Secret = ""
+	} else if !client.Public {
 		if unhashedSecret == "" {
 			unhashedSecret, _ = utils.GenerateRandomHex(16)
 		}
@@ -511,7 +525,7 @@ func (u *oauth2ClientUseCase) UpdateClient(ctx context.Context, client *model.OA
 	if len(client.ResponseModes) == 0 {
 		client.ResponseModes = []string{"query", "fragment", "form_post"}
 	}
-	if len(client.GrantTypes) == 0 {
+	if len(client.GrantTypes) == 0 && !client.IsWorkload() {
 		client.GrantTypes = []string{"authorization_code", "refresh_token"}
 	}
 

@@ -9,6 +9,35 @@ import (
 	"github.com/go-jose/go-jose/v4"
 )
 
+// ClientKind is the closed set of client shapes. It decides which validation rules
+// apply; the legacy "public" boolean is kept for compatibility and must agree with it.
+type ClientKind string
+
+const (
+	// ClientKindConfidential is a browser/server application with a client secret.
+	ClientKindConfidential ClientKind = "CONFIDENTIAL"
+	// ClientKindPublic is a secret-less user-agent client (PKCE, token_endpoint_auth_method none).
+	ClientKindPublic ClientKind = "PUBLIC"
+	// ClientKindWorkload is a machine client: no secret, no redirect URI, private_key_jwt only,
+	// grant types restricted to client_credentials and token exchange (design study R3, S3).
+	ClientKindWorkload ClientKind = "WORKLOAD"
+)
+
+// IsValid reports whether k is one of the known kinds.
+func (k ClientKind) IsValid() bool {
+	switch k {
+	case ClientKindConfidential, ClientKindPublic, ClientKindWorkload:
+		return true
+	}
+	return false
+}
+
+// Grant types a WORKLOAD client may use.
+var workloadAllowedGrantTypes = map[string]struct{}{
+	"client_credentials":   {},
+	GrantTypeTokenExchange: {},
+}
+
 const (
 	// GrantTypeTokenExchange is the RFC 8693 grant type URN.
 	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -31,6 +60,7 @@ type OAuth2Client struct {
 	Scopes                      []string            `json:"scopes"`
 	Audience                    []string            `json:"audience"`
 	Public                      bool                `json:"public"`
+	ClientKind                  ClientKind          `json:"client_kind"`
 	TokenEndpointAuthMethod     string              `json:"token_endpoint_auth_method"`
 	EnforcePKCE                 bool                `json:"enforce_pkce"`
 	AllowedCORSOrigins          []string            `json:"allowed_cors_origins"`
@@ -53,12 +83,44 @@ type OAuth2Client struct {
 	UpdatedAt                   time.Time           `json:"updated_at,omitempty"`
 }
 
+// normaliseKind derives client_kind for rows and requests that predate the field and
+// refuses a kind that contradicts the legacy "public" boolean.
+func (c *OAuth2Client) normaliseKind() error {
+	if c.ClientKind == "" {
+		if c.Public {
+			c.ClientKind = ClientKindPublic
+		} else {
+			c.ClientKind = ClientKindConfidential
+		}
+	}
+	if !c.ClientKind.IsValid() {
+		return fmt.Errorf("client_kind %q is not one of CONFIDENTIAL, PUBLIC, WORKLOAD", c.ClientKind)
+	}
+	switch c.ClientKind {
+	case ClientKindPublic:
+		if !c.Public {
+			return errors.New("client_kind PUBLIC requires public=true")
+		}
+	case ClientKindConfidential, ClientKindWorkload:
+		if c.Public {
+			return fmt.Errorf("client_kind %s requires public=false", c.ClientKind)
+		}
+	}
+	return nil
+}
+
+// IsWorkload reports whether the client is a machine (WORKLOAD) client.
+func (c *OAuth2Client) IsWorkload() bool { return c.ClientKind == ClientKindWorkload }
+
 func (c *OAuth2Client) Validate() error {
 	if c.TenantID == "" {
 		return errors.New("tenant_id is required")
 	}
 
-	c.EnforcePKCE = true
+	if err := c.normaliseKind(); err != nil {
+		return err
+	}
+
 	for _, gt := range c.GrantTypes {
 		if gt == "implicit" || gt == "password" {
 			return errors.New("grant_type '" + gt + "' is prohibited in OAuth 2.1 standards")
@@ -71,21 +133,28 @@ func (c *OAuth2Client) Validate() error {
 		}
 	}
 
-	if c.Public {
-		if c.Secret != "" {
-			return errors.New("public clients cannot have a client_secret")
-		}
-		if c.TokenEndpointAuthMethod != "none" {
-			return errors.New("public clients must use 'none' as token_endpoint_auth_method")
+	if c.ClientKind == ClientKindWorkload {
+		if err := c.validateWorkload(); err != nil {
+			return err
 		}
 	} else {
-		if c.Secret == "" {
-			return errors.New("confidential clients must have a hashed secret")
+		c.EnforcePKCE = true
+		if c.Public {
+			if c.Secret != "" {
+				return errors.New("public clients cannot have a client_secret")
+			}
+			if c.TokenEndpointAuthMethod != "none" {
+				return errors.New("public clients must use 'none' as token_endpoint_auth_method")
+			}
+		} else {
+			if c.Secret == "" {
+				return errors.New("confidential clients must have a hashed secret")
+			}
 		}
-	}
 
-	if len(c.RedirectURIs) == 0 {
-		return errors.New("at least one redirect_uri is required")
+		if len(c.RedirectURIs) == 0 {
+			return errors.New("at least one redirect_uri is required")
+		}
 	}
 
 	ttl, err := c.ExchangeMaxTTLDuration()
@@ -129,6 +198,41 @@ func (c *OAuth2Client) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+// validateWorkload applies the WORKLOAD rules: an explicit kind, never optional fields
+// on the other kinds (design study R3).
+func (c *OAuth2Client) validateWorkload() error {
+	if c.Secret != "" {
+		return errors.New("workload clients cannot have a client_secret")
+	}
+	if len(c.RedirectURIs) != 0 {
+		return errors.New("workload clients cannot have redirect_uris")
+	}
+	if len(c.ResponseTypes) != 0 {
+		return errors.New("workload clients cannot have response_types")
+	}
+	if len(c.GrantTypes) == 0 {
+		return errors.New("workload clients must list at least one grant_type")
+	}
+	for _, gt := range c.GrantTypes {
+		if _, ok := workloadAllowedGrantTypes[gt]; !ok {
+			return fmt.Errorf("workload clients may only use grant types client_credentials and %s", GrantTypeTokenExchange)
+		}
+	}
+	switch c.TokenEndpointAuthMethod {
+	case "private_key_jwt":
+	case "tls_client_auth", "self_signed_tls_client_auth":
+		return errors.New("workload clients cannot use tls_client_auth yet (mTLS client authentication is design study slice S4)")
+	default:
+		return errors.New("workload clients must use token_endpoint_auth_method 'private_key_jwt'")
+	}
+	if c.JSONWebKeys == nil && strings.TrimSpace(c.JwksURI) == "" {
+		return errors.New("workload clients require a registered jwks or jwks_uri")
+	}
+	// PKCE is a user-agent concern; it is not applicable to a workload.
+	c.EnforcePKCE = false
 	return nil
 }
 

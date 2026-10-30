@@ -65,6 +65,22 @@ func MigrateDB(db *gorm.DB) error {
 		return err
 	}
 
+	// One-off backfill of client_kind for rows that predate the column: PUBLIC where
+	// public=true, CONFIDENTIAL otherwise. Rows that already carry a kind are untouched.
+	if db.Migrator().HasTable(&models.OAuth2ClientGORM{}) {
+		if err := db.Model(&models.OAuth2ClientGORM{}).
+			Where("client_kind IS NULL OR client_kind = ''").
+			Where("public = ?", true).
+			Update("client_kind", string(model.ClientKindPublic)).Error; err != nil {
+			return err
+		}
+		if err := db.Model(&models.OAuth2ClientGORM{}).
+			Where("client_kind IS NULL OR client_kind = ''").
+			Update("client_kind", string(model.ClientKindConfidential)).Error; err != nil {
+			return err
+		}
+	}
+
 	if db.Migrator().HasTable("o_auth2_sessions") {
 		if db.Dialector.Name() == "postgres" {
 			fixPrimaryKeySQL := `

@@ -940,7 +940,8 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 
 		"scopes_supported": []string{"openid", "offline_access", "profile", "email", "address", "phone"},
 
-		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "private_key_jwt", "none"},
+		"token_endpoint_auth_methods_supported":            []string{"client_secret_basic", "client_secret_post", "private_key_jwt", "none"},
+		"token_endpoint_auth_signing_alg_values_supported": []string{"RS256", "PS256", "ES256"},
 
 		"claims_supported": []string{"sub", "iss", "tenant_id", "name", "email", "email_verified", "phone_number", "address", "auth_time"},
 

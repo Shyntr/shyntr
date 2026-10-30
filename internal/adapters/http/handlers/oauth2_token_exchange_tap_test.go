@@ -4,7 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,30 +25,28 @@ import (
 
 const (
 	tapE2EClientID = "tap-agent"
-	tapE2EKidAuth  = "rsa-auth" // RS256: fosite private_key_jwt client authentication
-	tapE2EKidTAP   = "ec-tap"   // ES256: the client's own subject-token assertions
+	// One EC P-256 key signs both the private_key_jwt client_assertion and the client's
+	// own subject-token assertions: since S3 the client_assertion algorithm follows the
+	// registered key (ES256 here), so no RSA key is needed any more.
+	tapE2EKidTAP = "ec-tap"
 )
 
-// tapE2E holds the keys of a trusted asserting party registered in tenant-a.
+// tapE2E holds the key of a trusted asserting party registered in tenant-a.
 type tapE2E struct {
-	env     *oidcE2EEnv
-	authKey *rsa.PrivateKey
-	tapKey  *ecdsa.PrivateKey
-	seq     int
+	env    *oidcE2EEnv
+	tapKey *ecdsa.PrivateKey
+	seq    int
 }
 
-// registerTAPClient writes a confidential private_key_jwt client with both keys in its
-// JWKS and TAP enabled under the given policy.
+// registerTAPClient writes a confidential private_key_jwt client with an ES256 key in
+// its JWKS and TAP enabled under the given policy.
 func registerTAPClient(t *testing.T, env *oidcE2EEnv, clientID string, policy *model.TAPPolicy, subjectTypes []string) *tapE2E {
 	t.Helper()
 
-	authKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
 	tapKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
 	jwks := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
-		{Key: &authKey.PublicKey, KeyID: tapE2EKidAuth, Algorithm: string(jose.RS256), Use: "sig"},
 		{Key: &tapKey.PublicKey, KeyID: tapE2EKidTAP, Algorithm: string(jose.ES256), Use: "sig"},
 	}}
 	jwksJSON, err := json.Marshal(jwks)
@@ -82,7 +79,7 @@ func registerTAPClient(t *testing.T, env *oidcE2EEnv, clientID string, policy *m
 		TAPPolicy:                models.JSONB(policyJSON),
 	}).Error)
 
-	return &tapE2E{env: env, authKey: authKey, tapKey: tapKey}
+	return &tapE2E{env: env, tapKey: tapKey}
 }
 
 func defaultTAPPolicy() *model.TAPPolicy {
@@ -101,11 +98,11 @@ func (f *tapE2E) nextJTI(prefix string) string {
 	return fmt.Sprintf("%s-%d-%d", prefix, time.Now().UnixNano(), f.seq)
 }
 
-// clientAssertion mints the RS256 client_assertion fosite requires for private_key_jwt.
+// clientAssertion mints the ES256 client_assertion for private_key_jwt.
 func (f *tapE2E) clientAssertion(t *testing.T) string {
 	t.Helper()
 	now := time.Now()
-	return signWith(t, jose.RS256, f.authKey, tapE2EKidAuth, nil, map[string]interface{}{
+	return signWith(t, jose.ES256, f.tapKey, tapE2EKidTAP, nil, map[string]interface{}{
 		"iss": tapE2EClientID, "sub": tapE2EClientID, "aud": f.tokenEndpoint(),
 		"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": f.nextJTI("auth"),
 	})

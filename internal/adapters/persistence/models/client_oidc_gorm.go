@@ -51,6 +51,7 @@ type OAuth2ClientGORM struct {
 	Scopes                      pq.StringArray `gorm:"type:text[]"`
 	Audience                    pq.StringArray `gorm:"type:text[]"`
 	Public                      bool           `gorm:"default:false"`
+	ClientKind                  string         `gorm:"type:varchar(20);default:'CONFIDENTIAL'"`
 	TokenEndpointAuthMethod     string         `gorm:"type:varchar(50);default:'client_secret_basic'"`
 	EnforcePKCE                 bool           `gorm:"default:false"`
 	AllowedCORSOrigins          pq.StringArray `gorm:"type:text[]"`
@@ -103,6 +104,7 @@ func (m *OAuth2ClientGORM) ToDomain() *model.OAuth2Client {
 		Scopes:                      m.Scopes,
 		Audience:                    m.Audience,
 		Public:                      m.Public,
+		ClientKind:                  model.ClientKind(m.ClientKind),
 		TokenEndpointAuthMethod:     m.TokenEndpointAuthMethod,
 		EnforcePKCE:                 m.EnforcePKCE,
 		AllowedCORSOrigins:          m.AllowedCORSOrigins,
@@ -150,6 +152,7 @@ func FromDomainOAuth2Client(e *model.OAuth2Client) *OAuth2ClientGORM {
 		Scopes:                      e.Scopes,
 		Audience:                    e.Audience,
 		Public:                      e.Public,
+		ClientKind:                  string(e.ClientKind),
 		TokenEndpointAuthMethod:     e.TokenEndpointAuthMethod,
 		EnforcePKCE:                 e.EnforcePKCE,
 		AllowedCORSOrigins:          e.AllowedCORSOrigins,

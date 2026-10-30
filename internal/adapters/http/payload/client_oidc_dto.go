@@ -9,14 +9,15 @@ type CreateOAuth2ClientRequest struct {
 	ID                          string              `json:"client_id" example:"my-web-app"`
 	TenantID                    string              `json:"tenant_id" binding:"required" example:"default"`
 	Name                        string              `json:"name" binding:"required" example:"My Frontend Application"`
-	Secret                      string              `json:"client_secret" example:"super-secure-secret-key"`
-	RedirectURIs                []string            `json:"redirect_uris" binding:"required" example:"https://app.example.com/callback"`
+	Secret                      string              `json:"client_secret,omitempty" example:"super-secure-secret-key"`
+	RedirectURIs                []string            `json:"redirect_uris" example:"https://app.example.com/callback"`
 	GrantTypes                  []string            `json:"grant_types" binding:"required" example:"authorization_code,refresh_token"`
 	ResponseTypes               []string            `json:"response_types" example:"code"`
 	ResponseModes               []string            `json:"response_modes" example:"query,form_post"`
 	Scopes                      []string            `json:"scopes" example:"openid,profile,email,offline_access"`
 	Audience                    []string            `json:"audience" example:"api-service"`
 	Public                      bool                `json:"public" example:"false"`
+	ClientKind                  model.ClientKind    `json:"client_kind,omitempty" example:"CONFIDENTIAL"`
 	TokenEndpointAuthMethod     string              `json:"token_endpoint_auth_method" example:"client_secret_basic"`
 	EnforcePKCE                 bool                `json:"enforce_pkce" example:"true"`
 	AllowedCORSOrigins          []string            `json:"allowed_cors_origins" example:"https://app.example.com"`
@@ -46,6 +47,7 @@ type OAuth2ClientResponse struct {
 	Scopes                      []string            `json:"scopes" example:"openid,profile,email,offline_access"`
 	Audience                    []string            `json:"audience" example:"api-service"`
 	Public                      bool                `json:"public" example:"false"`
+	ClientKind                  model.ClientKind    `json:"client_kind" example:"CONFIDENTIAL"`
 	TokenEndpointAuthMethod     string              `json:"token_endpoint_auth_method" example:"client_secret_basic"`
 	EnforcePKCE                 bool                `json:"enforce_pkce" example:"true"`
 	AllowedCORSOrigins          []string            `json:"allowed_cors_origins" example:"https://app.example.com"`
@@ -80,6 +82,7 @@ func (req *CreateOAuth2ClientRequest) ToDomain() *model.OAuth2Client {
 		Scopes:                      req.Scopes,
 		Audience:                    req.Audience,
 		Public:                      req.Public,
+		ClientKind:                  req.ClientKind,
 		TokenEndpointAuthMethod:     req.TokenEndpointAuthMethod,
 		EnforcePKCE:                 req.EnforcePKCE,
 		AllowedCORSOrigins:          req.AllowedCORSOrigins,
@@ -111,6 +114,7 @@ func FromDomainOAuth2Client(c *model.OAuth2Client) *OAuth2ClientResponse {
 		Scopes:                      c.Scopes,
 		Audience:                    c.Audience,
 		Public:                      c.Public,
+		ClientKind:                  c.ClientKind,
 		TokenEndpointAuthMethod:     c.TokenEndpointAuthMethod,
 		EnforcePKCE:                 c.EnforcePKCE,
 		AllowedCORSOrigins:          c.AllowedCORSOrigins,
