@@ -83,6 +83,12 @@ func (r *oauth2ClientRepository) GetByTenantAndID(ctx context.Context, tenantID,
 
 func (r *oauth2ClientRepository) Update(ctx context.Context, client *model.OAuth2Client) error {
 	dbModel := models.FromDomainOAuth2Client(client)
+	// Updates(struct) skips zero values, which is right for most optional columns
+	// (omitting jwks_uri on update keeps the stored value) but wrong for the fields a
+	// kind change must clear or flip: a client converted to WORKLOAD must lose its
+	// secret, redirect URIs and response types, and "public" must be able to become
+	// false. The first statement carries the ordinary columns and the existence check;
+	// the second writes the kind-sensitive columns explicitly, zero values included.
 	result := r.db.WithContext(ctx).Model(&models.OAuth2ClientGORM{}).
 		Where("tenant_id = ? AND id = ?", client.TenantID, client.ID).
 		Updates(dbModel)
@@ -91,6 +97,13 @@ func (r *oauth2ClientRepository) Update(ctx context.Context, client *model.OAuth
 	}
 	if result.RowsAffected == 0 {
 		return errors.New("oauth2 client not found")
+	}
+	result = r.db.WithContext(ctx).Model(&models.OAuth2ClientGORM{}).
+		Where("tenant_id = ? AND id = ?", client.TenantID, client.ID).
+		Select("Secret", "RedirectURIs", "ResponseTypes", "Public", "ClientKind", "EnforcePKCE").
+		Updates(dbModel)
+	if result.Error != nil {
+		return result.Error
 	}
 	return nil
 }

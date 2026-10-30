@@ -40,6 +40,12 @@ func ConnectDB(cfg *config.Config) (*gorm.DB, error) {
 
 // MigrateDB runs the schema migration.
 func MigrateDB(db *gorm.DB) error {
+	// client_kind backfill (design study S3) must be decided BEFORE AutoMigrate: the
+	// column is added with DEFAULT 'CONFIDENTIAL', so once it exists every legacy row
+	// already reads CONFIDENTIAL and public clients could no longer be told apart.
+	needsClientKindBackfill := db.Migrator().HasTable(&models.OAuth2ClientGORM{}) &&
+		!db.Migrator().HasColumn(&models.OAuth2ClientGORM{}, "ClientKind")
+
 	if err := db.AutoMigrate(
 		&models.TenantGORM{},
 		&models.OAuth2ClientGORM{},
@@ -66,17 +72,13 @@ func MigrateDB(db *gorm.DB) error {
 	}
 
 	// One-off backfill of client_kind for rows that predate the column: PUBLIC where
-	// public=true, CONFIDENTIAL otherwise. Rows that already carry a kind are untouched.
-	if db.Migrator().HasTable(&models.OAuth2ClientGORM{}) {
+	// public=true, CONFIDENTIAL otherwise (the column default already covers the
+	// latter). Runs only on the migration that introduces the column, so rows that
+	// were written with an explicit kind are never touched.
+	if needsClientKindBackfill {
 		if err := db.Model(&models.OAuth2ClientGORM{}).
-			Where("client_kind IS NULL OR client_kind = ''").
 			Where("public = ?", true).
 			Update("client_kind", string(model.ClientKindPublic)).Error; err != nil {
-			return err
-		}
-		if err := db.Model(&models.OAuth2ClientGORM{}).
-			Where("client_kind IS NULL OR client_kind = ''").
-			Update("client_kind", string(model.ClientKindConfidential)).Error; err != nil {
 			return err
 		}
 	}
