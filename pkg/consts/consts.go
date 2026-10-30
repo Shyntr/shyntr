@@ -9,6 +9,8 @@ const (
 	ContextKeyClientIP      = "client_ip"
 	ContextKeyUserAgent     = "user_agent"
 	ContextKeyTokenFamilyID = "token_family_id"
+	// ContextKeyTenantRoute is true when the request arrived on a /t/:tenant_id route.
+	ContextKeyTenantRoute = "tenant_route"
 
 	// Headers
 	HeaderTraceParent = "traceparent"

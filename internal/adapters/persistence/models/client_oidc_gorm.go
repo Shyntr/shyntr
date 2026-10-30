@@ -65,6 +65,8 @@ type OAuth2ClientGORM struct {
 	AccessTokenLifespan         string         `gorm:"type:varchar(50);default:''"`
 	IDTokenLifespan             string         `gorm:"type:varchar(50);default:''"`
 	RefreshTokenLifespan        string         `gorm:"type:varchar(50);default:''"`
+	ExchangeMaxTTL              string         `gorm:"type:varchar(50);default:''"`
+	ExchangeAllowedAudiences    pq.StringArray `gorm:"type:text[]"`
 	CreatedAt                   time.Time      `gorm:"autoCreateTime"`
 	UpdatedAt                   time.Time      `gorm:"autoUpdateTime"`
 }
@@ -106,6 +108,8 @@ func (m *OAuth2ClientGORM) ToDomain() *model.OAuth2Client {
 		AccessTokenLifespan:         m.AccessTokenLifespan,
 		IDTokenLifespan:             m.IDTokenLifespan,
 		RefreshTokenLifespan:        m.RefreshTokenLifespan,
+		ExchangeMaxTTL:              m.ExchangeMaxTTL,
+		ExchangeAllowedAudiences:    m.ExchangeAllowedAudiences,
 		CreatedAt:                   m.CreatedAt,
 		UpdatedAt:                   m.UpdatedAt,
 	}
@@ -144,5 +148,7 @@ func FromDomainOAuth2Client(e *model.OAuth2Client) *OAuth2ClientGORM {
 		AccessTokenLifespan:         e.AccessTokenLifespan,
 		IDTokenLifespan:             e.IDTokenLifespan,
 		RefreshTokenLifespan:        e.RefreshTokenLifespan,
+		ExchangeMaxTTL:              e.ExchangeMaxTTL,
+		ExchangeAllowedAudiences:    e.ExchangeAllowedAudiences,
 	}
 }
