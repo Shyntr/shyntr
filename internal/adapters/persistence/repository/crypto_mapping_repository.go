@@ -58,6 +58,42 @@ func (r *cryptoKeyRepository) GetKeysByStates(ctx context.Context, use string, s
 	return domainModels, nil
 }
 
+func (r *cryptoKeyRepository) GetActiveKeyByAlgorithm(ctx context.Context, use, algorithm string) (*model.CryptoKey, error) {
+	var gormModel models.CryptoKeyGORM
+
+	err := r.db.WithContext(ctx).
+		Where("use = ? AND algorithm = ? AND state = ?", use, algorithm, model.KeyStateActive).
+		Order("created_at DESC").
+		First(&gormModel).Error
+
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, port.ErrKeyNotFound
+		}
+		return nil, err
+	}
+
+	return gormModel.ToDomain(), nil
+}
+
+func (r *cryptoKeyRepository) GetKeysByStatesAndAlgorithm(ctx context.Context, use, algorithm string, states []model.KeyState) ([]*model.CryptoKey, error) {
+	var gormModels []models.CryptoKeyGORM
+	err := r.db.WithContext(ctx).
+		Where("use = ? AND algorithm = ? AND state IN ?", use, algorithm, states).
+		Find(&gormModels).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	var domainModels []*model.CryptoKey
+	for _, m := range gormModels {
+		domainModels = append(domainModels, m.ToDomain())
+	}
+
+	return domainModels, nil
+}
+
 func (r *cryptoKeyRepository) DeleteKey(ctx context.Context, id string) error {
 	return r.db.WithContext(ctx).Unscoped().Where("id = ?", id).Delete(&models.CryptoKeyGORM{}).Error
 }

@@ -21,6 +21,7 @@ type Config struct {
 	AllowedOrigins         []string `mapstructure:"CORS_ALLOWED_ORIGINS"`
 	AdminAllowedOrigins    []string `mapstructure:"ADMIN_CORS_ALLOWED_ORIGINS"`
 	RSAPrivateKeyBase64    string   `mapstructure:"APP_PRIVATE_KEY_BASE64"`
+	ECPrivateKeyBase64     string   `mapstructure:"APP_EC_PRIVATE_KEY_BASE64"`
 	LogLevel               string   `mapstructure:"LOG_LEVEL"`
 	AutoKeyRotationEnabled bool     `mapstructure:"AUTO_KEY_ROTATION_ENABLED"`
 
