@@ -47,6 +47,8 @@ type OAuth2Client struct {
 	RefreshTokenLifespan        string              `json:"refresh_token_lifespan,omitempty"`
 	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty"`
 	ExchangeAllowedAudiences    []string            `json:"exchange_allowed_audiences"`
+	AllowedSubjectTokenTypes    []string            `json:"allowed_subject_token_types"`
+	TAPPolicy                   *TAPPolicy          `json:"tap_policy,omitempty"`
 	CreatedAt                   time.Time           `json:"created_at"`
 	UpdatedAt                   time.Time           `json:"updated_at,omitempty"`
 }
@@ -100,7 +102,53 @@ func (c *OAuth2Client) Validate() error {
 		}
 	}
 
+	if len(c.AllowedSubjectTokenTypes) == 0 {
+		// Default keeps the pre-TAP behaviour: only Shyntr-issued access tokens.
+		c.AllowedSubjectTokenTypes = []string{TokenTypeAccessToken}
+	}
+	for _, tt := range c.AllowedSubjectTokenTypes {
+		if tt != TokenTypeAccessToken && tt != TokenTypeJWT {
+			return fmt.Errorf("allowed_subject_token_types: %q is not supported", tt)
+		}
+	}
+
+	if c.TAPPolicy != nil {
+		if err := c.TAPPolicy.Validate(); err != nil {
+			return err
+		}
+		if c.TAPPolicy.Enabled {
+			if c.TokenEndpointAuthMethod != "private_key_jwt" {
+				return errors.New("tap_policy.enabled requires token_endpoint_auth_method 'private_key_jwt'")
+			}
+			if c.JSONWebKeys == nil && strings.TrimSpace(c.JwksURI) == "" {
+				return errors.New("tap_policy.enabled requires a registered jwks or jwks_uri")
+			}
+			if !c.AllowsSubjectTokenType(TokenTypeJWT) {
+				return errors.New("tap_policy.enabled requires allowed_subject_token_types to include " + TokenTypeJWT)
+			}
+		}
+	}
+
 	return nil
+}
+
+// AllowsSubjectTokenType reports whether tokenType may be presented as subject_token.
+func (c *OAuth2Client) AllowsSubjectTokenType(tokenType string) bool {
+	types := c.AllowedSubjectTokenTypes
+	if len(types) == 0 {
+		types = []string{TokenTypeAccessToken}
+	}
+	for _, tt := range types {
+		if tt == tokenType {
+			return true
+		}
+	}
+	return false
+}
+
+// TAPEnabled reports whether the client may present its own JWT as subject_token.
+func (c *OAuth2Client) TAPEnabled() bool {
+	return c.TAPPolicy != nil && c.TAPPolicy.Enabled
 }
 
 // ExchangeMaxTTLDuration returns the configured lifetime for exchanged tokens, or

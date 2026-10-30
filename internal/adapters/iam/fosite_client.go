@@ -34,6 +34,14 @@ type ExtendedClient struct {
 	// ExchangeAllowedAudiences is the restrict-only audience allow-list for the
 	// token-exchange grant; empty means the grant is refused for this client.
 	ExchangeAllowedAudiences []string `json:"exchange_allowed_audiences,omitempty"`
+
+	// AllowedSubjectTokenTypes is the per-client allow-list of subject_token_type
+	// values; empty means model.TokenTypeAccessToken only.
+	AllowedSubjectTokenTypes []string `json:"allowed_subject_token_types,omitempty"`
+
+	// TAPPolicy is the trusted-asserting-party policy; nil or disabled means the
+	// client may not present its own JWT as subject_token.
+	TAPPolicy *model.TAPPolicy `json:"tap_policy,omitempty"`
 }
 
 var _ fosite.Client = (*ExtendedClient)(nil)
@@ -87,6 +95,30 @@ func (c *ExtendedClient) GetExchangeMaxTTL() time.Duration {
 // GetExchangeAllowedAudiences returns the audience allow-list for exchanged tokens.
 func (c *ExtendedClient) GetExchangeAllowedAudiences() []string {
 	return c.ExchangeAllowedAudiences
+}
+
+// AllowsSubjectTokenType reports whether tokenType may be presented as subject_token.
+func (c *ExtendedClient) AllowsSubjectTokenType(tokenType string) bool {
+	types := c.AllowedSubjectTokenTypes
+	if len(types) == 0 {
+		types = []string{model.TokenTypeAccessToken}
+	}
+	for _, tt := range types {
+		if tt == tokenType {
+			return true
+		}
+	}
+	return false
+}
+
+// GetTAPPolicy returns the trusted-asserting-party policy, nil when none is set.
+func (c *ExtendedClient) GetTAPPolicy() *model.TAPPolicy {
+	return c.TAPPolicy
+}
+
+// GetSigningJSONWebKeys returns the client's registered JWKS (go-jose v4), if any.
+func (c *ExtendedClient) GetSigningJSONWebKeys() *jose.JSONWebKeySet {
+	return c.JSONWebKeys
 }
 
 func (c *ExtendedClient) GetResponseModes() []fosite.ResponseModeType {
@@ -143,5 +175,7 @@ func ToFositeClient(c *model.OAuth2Client) fosite.Client {
 		ResponseModes:               toResponseModeTypes(c.ResponseModes),
 		ExchangeMaxTTL:              exchangeTTL,
 		ExchangeAllowedAudiences:    c.ExchangeAllowedAudiences,
+		AllowedSubjectTokenTypes:    c.AllowedSubjectTokenTypes,
+		TAPPolicy:                   c.TAPPolicy,
 	}
 }

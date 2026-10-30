@@ -29,6 +29,8 @@ type CreateOAuth2ClientRequest struct {
 	IDTokenEncryptedResponseEnc string              `json:"id_token_encrypted_response_enc,omitempty" example:"A256GCM"`
 	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty" example:"300s"`
 	ExchangeAllowedAudiences    []string            `json:"exchange_allowed_audiences,omitempty" example:"https://api.example.com"`
+	AllowedSubjectTokenTypes    []string            `json:"allowed_subject_token_types,omitempty" example:"urn:ietf:params:oauth:token-type:access_token"`
+	TAPPolicy                   *model.TAPPolicy    `json:"tap_policy,omitempty"`
 }
 
 type OAuth2ClientResponse struct {
@@ -54,6 +56,8 @@ type OAuth2ClientResponse struct {
 	IDTokenLifespan             string              `json:"id_token_lifespan,omitempty" example:"1h"`
 	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty" example:"300s"`
 	ExchangeAllowedAudiences    []string            `json:"exchange_allowed_audiences,omitempty" example:"https://api.example.com"`
+	AllowedSubjectTokenTypes    []string            `json:"allowed_subject_token_types,omitempty" example:"urn:ietf:params:oauth:token-type:access_token"`
+	TAPPolicy                   *model.TAPPolicy    `json:"tap_policy,omitempty"`
 	SubjectType                 string              `json:"subject_type" example:"public"`
 	JWKS                        *jose.JSONWebKeySet `json:"jwks,omitempty" swaggertype:"object"`
 	JwksURI                     string              `json:"jwks_uri,omitempty" example:"https://app.example.com/.well-known/jwks.json"`
@@ -88,6 +92,8 @@ func (req *CreateOAuth2ClientRequest) ToDomain() *model.OAuth2Client {
 		IDTokenEncryptedResponseEnc: req.IDTokenEncryptedResponseEnc,
 		ExchangeMaxTTL:              req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences:    req.ExchangeAllowedAudiences,
+		AllowedSubjectTokenTypes:    req.AllowedSubjectTokenTypes,
+		TAPPolicy:                   req.TAPPolicy,
 	}
 }
 
@@ -120,6 +126,8 @@ func FromDomainOAuth2Client(c *model.OAuth2Client) *OAuth2ClientResponse {
 		IDTokenLifespan:             c.IDTokenLifespan,
 		ExchangeMaxTTL:              c.ExchangeMaxTTL,
 		ExchangeAllowedAudiences:    c.ExchangeAllowedAudiences,
+		AllowedSubjectTokenTypes:    c.AllowedSubjectTokenTypes,
+		TAPPolicy:                   c.TAPPolicy,
 		CreatedAt:                   c.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		UpdatedAt:                   c.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 	}

@@ -390,6 +390,8 @@ func (h *ManagementHandler) CreateClient(c *gin.Context) {
 		JSONWebKeys:              req.JWKS,
 		ExchangeMaxTTL:           req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences: req.ExchangeAllowedAudiences,
+		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,
+		TAPPolicy:                req.TAPPolicy,
 	}
 	_, _, err := h.OAuth2ClientUse.CreateClient(c.Request.Context(), client, req.Secret, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
@@ -527,6 +529,19 @@ func (h *ManagementHandler) UpdateClient(c *gin.Context) {
 		SubjectType:              req.SubjectType,
 		ExchangeMaxTTL:           req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences: req.ExchangeAllowedAudiences,
+		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,
+		TAPPolicy:                req.TAPPolicy,
+	}
+
+	// Registered keys: take the request's, else keep the stored ones. TAP validation
+	// (tap_policy.enabled) needs them present on the model being validated.
+	clientToSave.JSONWebKeys = req.JWKS
+	if clientToSave.JSONWebKeys == nil {
+		clientToSave.JSONWebKeys = client.JSONWebKeys
+	}
+	clientToSave.JwksURI = req.JwksURI
+	if clientToSave.JwksURI == "" {
+		clientToSave.JwksURI = client.JwksURI
 	}
 
 	// Secret handling (Keep existing if not changed)

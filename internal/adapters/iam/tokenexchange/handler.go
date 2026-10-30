@@ -1,20 +1,24 @@
 // Package tokenexchange implements the RFC 8693 OAuth 2.0 Token Exchange grant as a
 // fosite TokenEndpointHandler, with delegation semantics only (RFC 8693 §4.1).
 //
-// Scope of this slice (design study S1): the subject token must be a JWT access
-// token issued by the same tenant; the issued token is a short-lived, single-audience
-// JWT access token whose "act" claim names the authenticated client and nests any
-// "act" the subject token already carried. Shyntr never interprets the chain.
+// Subject tokens (design study S1/S2): a JWT access token issued by the same tenant,
+// or, for a client with TAP enabled, a JWT the client signed itself under a
+// restrict-only policy. The issued token is a short-lived, single-audience JWT access
+// token whose "act" claim names the authenticated client and nests any "act" the
+// subject token already carried. Shyntr never interprets the chain or the claims.
 package tokenexchange
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/Shyntr/shyntr/internal/application/security"
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	"github.com/Shyntr/shyntr/pkg/tenant"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/handler/openid"
@@ -26,9 +30,9 @@ const (
 	GrantType = model.GrantTypeTokenExchange
 
 	// TokenTypeAccessToken and TokenTypeJWT are the token type URNs accepted as
-	// subject_token_type and requested_token_type in this slice.
-	TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token"
-	TokenTypeJWT         = "urn:ietf:params:oauth:token-type:jwt"
+	// subject_token_type and requested_token_type.
+	TokenTypeAccessToken = model.TokenTypeAccessToken
+	TokenTypeJWT         = model.TokenTypeJWT
 
 	paramSubjectToken       = "subject_token"
 	paramSubjectTokenType   = "subject_token_type"
@@ -54,6 +58,15 @@ type ExchangePolicyClient interface {
 	fosite.Client
 	GetExchangeMaxTTL() time.Duration
 	GetExchangeAllowedAudiences() []string
+	AllowsSubjectTokenType(tokenType string) bool
+	GetTAPPolicy() *model.TAPPolicy
+	GetSigningJSONWebKeys() *jose.JSONWebKeySet
+	GetJSONWebKeysURI() string
+}
+
+// RemoteKeySetFetcher fetches a JWKS document by URI (the outbound JWKS cache).
+type RemoteKeySetFetcher interface {
+	GetKeySet(ctx context.Context, jwksURI string) (*jose.JSONWebKeySet, error)
 }
 
 // TenantRouteChecker reports whether the current request arrived on a tenant-scoped
@@ -76,6 +89,12 @@ type Handler struct {
 
 	// IsTenantRoute tells global-route requests apart; nil means "always tenant route".
 	IsTenantRoute TenantRouteChecker
+
+	// TAP verifies self-signed subject tokens of trusted asserting parties (S2).
+	TAP *security.TAPVerifier
+
+	// RemoteKeys resolves a client's jwks_uri when it registered no inline JWKS.
+	RemoteKeys RemoteKeySetFetcher
 }
 
 var _ fosite.TokenEndpointHandler = (*Handler)(nil)
@@ -133,6 +152,9 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	if subjectTokenType != TokenTypeAccessToken && subjectTokenType != TokenTypeJWT {
 		return fosite.ErrInvalidRequest.WithHintf("Parameter 'subject_token_type' must be '%s' or '%s'.", TokenTypeAccessToken, TokenTypeJWT)
 	}
+	if !client.AllowsSubjectTokenType(subjectTokenType) {
+		return fosite.ErrInvalidRequest.WithHint("The 'subject_token_type' is not allowed for this client.")
+	}
 
 	audiences := requester.GetRequestedAudience()
 	if len(audiences) != 1 || strings.TrimSpace(audiences[0]) == "" {
@@ -143,12 +165,21 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 		return ErrInvalidTarget.WithHint("The requested audience is not allowed for this client.")
 	}
 
-	subject, err := h.verifySubjectToken(ctx, subjectToken)
-	if err != nil {
-		return err
-	}
-	if err := h.requireActiveSubjectSession(ctx, subjectToken); err != nil {
-		return err
+	var subject *subjectClaims
+	if subjectTokenType == TokenTypeJWT && client.GetTAPPolicy() != nil && client.GetTAPPolicy().Enabled {
+		// Trusted asserting party: a JWT the client signed itself. It has no session row.
+		var err error
+		if subject, err = h.verifyTAPAssertion(ctx, client, subjectToken); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		if subject, err = h.verifySubjectToken(ctx, subjectToken); err != nil {
+			return err
+		}
+		if err := h.requireActiveSubjectSession(ctx, subjectToken); err != nil {
+			return err
+		}
 	}
 
 	// Scope: never wider than both the subject token and the client allow-list.
@@ -199,6 +230,14 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	session.JWTClaims.Subject = subject.sub
 	session.JWTClaims.IssuedAt = now
 	session.JWTClaims.NotBefore = now
+	// Passthrough claims first, fixed claims after: an assertion can never overwrite
+	// iss/sub/aud/act/client_id/tenant_id/scp. Reserved names are already refused by
+	// TAPPolicy, this ordering is the second line.
+	for name, value := range subject.passthrough {
+		if !model.IsTAPReservedClaim(name) {
+			session.JWTClaims.Extra[name] = value
+		}
+	}
 	session.JWTClaims.Extra["client_id"] = client.GetID()
 	session.JWTClaims.Extra[claimAct] = act
 	session.JWTClaims.Extra["tenant_id"] = tenantID
@@ -235,9 +274,54 @@ func (h *Handler) PopulateTokenEndpointResponse(ctx context.Context, requester f
 // subjectClaims is what the handler keeps from a verified subject token. Nothing
 // else is copied into the issued token in this slice.
 type subjectClaims struct {
-	sub    string
-	scopes []string
-	act    map[string]interface{}
+	sub         string
+	scopes      []string
+	act         map[string]interface{}
+	passthrough map[string]interface{}
+}
+
+// clientKeySource adapts a client's registered JWKS / jwks_uri to the verifier.
+type clientKeySource struct {
+	client ExchangePolicyClient
+	remote RemoteKeySetFetcher
+}
+
+func (k clientKeySource) SigningKeySet(ctx context.Context) (*jose.JSONWebKeySet, error) {
+	if set := k.client.GetSigningJSONWebKeys(); set != nil && len(set.Keys) > 0 {
+		return set, nil
+	}
+	if uri := k.client.GetJSONWebKeysURI(); uri != "" && k.remote != nil {
+		return k.remote.GetKeySet(ctx, uri)
+	}
+	return nil, nil
+}
+
+// verifyTAPAssertion runs the trusted-asserting-party verifier and maps its refusal
+// to invalid_request with the verifier's hint. The reason token stays on the error
+// chain for S7's audit; no token material is logged.
+func (h *Handler) verifyTAPAssertion(ctx context.Context, client ExchangePolicyClient, raw string) (*subjectClaims, error) {
+	if h.TAP == nil {
+		return nil, fosite.ErrServerError.WithHint("Trusted asserting party verification is not configured.")
+	}
+	assertion, err := h.TAP.Verify(ctx, raw, security.TAPVerifierInput{
+		ClientID:         client.GetID(),
+		TokenEndpointURL: h.Issuer + "/oauth2/token",
+		Policy:           client.GetTAPPolicy(),
+		Keys:             clientKeySource{client: client, remote: h.RemoteKeys},
+	})
+	if err != nil {
+		var tapErr *security.TAPError
+		if errors.As(err, &tapErr) {
+			return nil, fosite.ErrInvalidRequest.WithHint(tapErr.Hint).WithWrap(tapErr)
+		}
+		return nil, fosite.ErrInvalidRequest.WithHint("The 'subject_token' assertion was refused.")
+	}
+	return &subjectClaims{
+		sub:         assertion.Subject,
+		scopes:      assertion.Scopes,
+		act:         assertion.Act,
+		passthrough: assertion.Passthrough,
+	}, nil
 }
 
 func (h *Handler) verifySubjectToken(ctx context.Context, raw string) (*subjectClaims, error) {
@@ -263,7 +347,7 @@ func (h *Handler) verifySubjectToken(ctx context.Context, raw string) (*subjectC
 	if out.sub, _ = claims["sub"].(string); strings.TrimSpace(out.sub) == "" {
 		return nil, refuse("The 'subject_token' carries no subject.")
 	}
-	out.scopes = scopesFromClaims(claims)
+	out.scopes = security.ScopesFromClaims(claims)
 	if act, ok := claims[claimAct].(map[string]interface{}); ok && len(act) > 0 {
 		out.act = act
 	}
@@ -283,28 +367,6 @@ func (h *Handler) requireActiveSubjectSession(ctx context.Context, raw string) e
 		return fosite.ErrInvalidRequest.WithHint("The 'subject_token' is not an active token of this tenant (unknown, expired or revoked).")
 	}
 	return nil
-}
-
-// scopesFromClaims reads the scope from the "scp" list (fosite default) or the
-// space-separated "scope" string.
-func scopesFromClaims(claims fositejwt.MapClaims) []string {
-	var out []string
-	switch v := claims["scp"].(type) {
-	case []interface{}:
-		for _, s := range v {
-			if str, ok := s.(string); ok && str != "" {
-				out = append(out, str)
-			}
-		}
-	case []string:
-		out = append(out, v...)
-	}
-	if len(out) == 0 {
-		if s, ok := claims["scope"].(string); ok && s != "" {
-			out = append(out, strings.Fields(s)...)
-		}
-	}
-	return out
 }
 
 func intersect(a, b []string) []string {
