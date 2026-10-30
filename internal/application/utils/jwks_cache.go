@@ -176,6 +176,42 @@ func (c *JWKSCache) GetEncryptionKey(ctx context.Context, jwksURI string, alg st
 	return c.findKeyByAlg(newKeys, alg)
 }
 
+// GetKeySet returns the remote JWKS behind jwksURI with the same SSRF validation,
+// TTL, grace period and single-flight fetch as GetEncryptionKey, without selecting
+// a key: callers that select by "kid" (signature verification) use this.
+func (c *JWKSCache) GetKeySet(ctx context.Context, jwksURI string) (*jose.JSONWebKeySet, error) {
+	if err := c.validateURI(ctx, jwksURI); err != nil {
+		return nil, fmt.Errorf("SSRF validation failed for JWKS URI: %w", err)
+	}
+
+	currentTime := c.now()
+
+	c.mu.RLock()
+	entry, exists := c.store[jwksURI]
+	c.mu.RUnlock()
+
+	isStale := exists && currentTime.Sub(entry.fetchedAt) > c.ttl
+	isWithinGrace := exists && currentTime.Sub(entry.fetchedAt) <= (c.ttl+c.gracePeriod)
+
+	if exists && !isStale {
+		return entry.keys, nil
+	}
+
+	newKeys, err := c.getOrFetchJWKS(ctx, jwksURI)
+	if err != nil {
+		if isWithinGrace {
+			return entry.keys, nil
+		}
+		return nil, fmt.Errorf("failed to fetch JWKS and grace period expired or unavailable: %w", err)
+	}
+
+	c.mu.Lock()
+	c.store[jwksURI] = cacheEntry{keys: newKeys, fetchedAt: currentTime}
+	c.mu.Unlock()
+
+	return newKeys, nil
+}
+
 func (c *JWKSCache) getOrFetchJWKS(ctx context.Context, uri string) (*jose.JSONWebKeySet, error) {
 	c.inflightMu.Lock()
 	if existing := c.inflight[uri]; existing != nil {

@@ -4,10 +4,13 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Shyntr/shyntr/internal/adapters/iam"
 	"github.com/Shyntr/shyntr/internal/adapters/iam/tokenexchange"
 	"github.com/Shyntr/shyntr/internal/application/port"
+	"github.com/Shyntr/shyntr/internal/application/security"
+	"github.com/Shyntr/shyntr/internal/domain/model"
 	"github.com/Shyntr/shyntr/pkg/consts"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
@@ -22,17 +25,49 @@ type Provider struct {
 	keyMgr       KeyManager
 	clientRepo   port.OAuth2ClientRepository
 	jtiRepo      port.BlacklistedJTIRepository
+	jwksCache    *JWKSCache
 	tenantFosite sync.Map
 }
 
-func NewProvider(db *gorm.DB, baseConfig *fosite.Config, km KeyManager, clientRepo port.OAuth2ClientRepository, jtiRepo port.BlacklistedJTIRepository) *Provider {
-	return &Provider{
+// ProviderOption customises a Provider.
+type ProviderOption func(*Provider)
+
+// WithJWKSCache sets the outbound JWKS cache used to resolve clients' jwks_uri for
+// trusted-asserting-party assertions. A default cache is created when unset.
+func WithJWKSCache(cache *JWKSCache) ProviderOption {
+	return func(p *Provider) { p.jwksCache = cache }
+}
+
+func NewProvider(db *gorm.DB, baseConfig *fosite.Config, km KeyManager, clientRepo port.OAuth2ClientRepository, jtiRepo port.BlacklistedJTIRepository, opts ...ProviderOption) *Provider {
+	p := &Provider{
 		db:         db,
 		baseConfig: baseConfig,
 		keyMgr:     km,
 		clientRepo: clientRepo,
 		jtiRepo:    jtiRepo,
 	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	if p.jwksCache == nil {
+		p.jwksCache = NewJWKSCache()
+	}
+	return p
+}
+
+// tapJTIStore adapts the blacklisted-JTI repository to the TAP verifier. The store
+// is global (not tenant/client scoped): a collision refuses, which is fail-closed.
+// Keying by (tenant, client, jti) is S7.
+type tapJTIStore struct {
+	repo port.BlacklistedJTIRepository
+}
+
+func (s tapJTIStore) Exists(ctx context.Context, jti string) (bool, error) {
+	return s.repo.Exists(ctx, jti)
+}
+
+func (s tapJTIStore) Save(ctx context.Context, jti string, exp time.Time) error {
+	return s.repo.Save(ctx, &model.BlacklistedJTI{JTI: jti, ExpiresAt: exp})
 }
 
 func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
@@ -82,7 +117,13 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 		compose.OpenIDConnectExplicitFactory,
 		compose.OpenIDConnectRefreshFactory,
 		// RFC 8693 token exchange (design study S1); tenant routes only.
-		tokenexchange.NewFactory(tenantIssuer, signer, tokenexchange.IsTenantRouteFromContext(consts.ContextKeyTenantRoute)),
+		tokenexchange.NewFactory(tokenexchange.Deps{
+			Issuer:        tenantIssuer,
+			Signer:        signer,
+			IsTenantRoute: tokenexchange.IsTenantRouteFromContext(consts.ContextKeyTenantRoute),
+			TAP:           &security.TAPVerifier{JTIs: tapJTIStore{repo: p.jtiRepo}},
+			RemoteKeys:    p.jwksCache,
+		}),
 	)
 
 	p.tenantFosite.Store(tenantID, oauth2Provider)

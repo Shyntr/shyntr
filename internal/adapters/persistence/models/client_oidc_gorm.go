@@ -67,6 +67,8 @@ type OAuth2ClientGORM struct {
 	RefreshTokenLifespan        string         `gorm:"type:varchar(50);default:''"`
 	ExchangeMaxTTL              string         `gorm:"type:varchar(50);default:''"`
 	ExchangeAllowedAudiences    pq.StringArray `gorm:"type:text[]"`
+	AllowedSubjectTokenTypes    pq.StringArray `gorm:"type:text[]"`
+	TAPPolicy                   JSONB          `gorm:"column:tap_policy;type:jsonb"`
 	CreatedAt                   time.Time      `gorm:"autoCreateTime"`
 	UpdatedAt                   time.Time      `gorm:"autoUpdateTime"`
 }
@@ -79,6 +81,13 @@ func (m *OAuth2ClientGORM) ToDomain() *model.OAuth2Client {
 		var parsed jose.JSONWebKeySet
 		if err := json.Unmarshal(m.JSONWebKeys, &parsed); err == nil {
 			jwks = &parsed
+		}
+	}
+	var tapPolicy *model.TAPPolicy
+	if len(m.TAPPolicy) > 0 {
+		var parsed model.TAPPolicy
+		if err := json.Unmarshal(m.TAPPolicy, &parsed); err == nil {
+			tapPolicy = &parsed
 		}
 	}
 	return &model.OAuth2Client{
@@ -110,6 +119,8 @@ func (m *OAuth2ClientGORM) ToDomain() *model.OAuth2Client {
 		RefreshTokenLifespan:        m.RefreshTokenLifespan,
 		ExchangeMaxTTL:              m.ExchangeMaxTTL,
 		ExchangeAllowedAudiences:    m.ExchangeAllowedAudiences,
+		AllowedSubjectTokenTypes:    m.AllowedSubjectTokenTypes,
+		TAPPolicy:                   tapPolicy,
 		CreatedAt:                   m.CreatedAt,
 		UpdatedAt:                   m.UpdatedAt,
 	}
@@ -120,6 +131,11 @@ func FromDomainOAuth2Client(e *model.OAuth2Client) *OAuth2ClientGORM {
 	if e.JSONWebKeys != nil {
 		b, _ := json.Marshal(e.JSONWebKeys)
 		jwksBytes = JSONB(b)
+	}
+	var tapBytes JSONB
+	if e.TAPPolicy != nil {
+		b, _ := json.Marshal(e.TAPPolicy)
+		tapBytes = JSONB(b)
 	}
 	return &OAuth2ClientGORM{
 		ID:                          e.ID,
@@ -150,5 +166,7 @@ func FromDomainOAuth2Client(e *model.OAuth2Client) *OAuth2ClientGORM {
 		RefreshTokenLifespan:        e.RefreshTokenLifespan,
 		ExchangeMaxTTL:              e.ExchangeMaxTTL,
 		ExchangeAllowedAudiences:    e.ExchangeAllowedAudiences,
+		AllowedSubjectTokenTypes:    e.AllowedSubjectTokenTypes,
+		TAPPolicy:                   tapBytes,
 	}
 }
