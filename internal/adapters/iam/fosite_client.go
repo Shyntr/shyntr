@@ -42,6 +42,9 @@ type ExtendedClient struct {
 	// TAPPolicy is the trusted-asserting-party policy; nil or disabled means the
 	// client may not present its own JWT as subject_token.
 	TAPPolicy *model.TAPPolicy `json:"tap_policy,omitempty"`
+
+	// ClientKind is CONFIDENTIAL, PUBLIC or WORKLOAD.
+	ClientKind model.ClientKind `json:"client_kind,omitempty"`
 }
 
 var _ fosite.Client = (*ExtendedClient)(nil)
@@ -69,8 +72,42 @@ func (c *ExtendedClient) GetJSONWebKeysURI() string {
 	return c.JwksURI
 }
 
+// clientAssertionAlgorithms is the closed set a client_assertion may be signed with.
+var clientAssertionAlgorithms = map[string]struct{}{
+	string(jose.RS256): {}, string(jose.PS256): {}, string(jose.ES256): {},
+}
+
+// GetTokenEndpointAuthSigningAlgorithm returns the algorithm fosite enforces on the
+// private_key_jwt client_assertion. It is resolved from the client's *registered*
+// signing keys, never from the assertion header: when every registered sig key
+// carries the same allowed "alg" that value is used; otherwise (keys disagree, carry
+// no alg, an alg outside RS256/PS256/ES256, or only jwks_uri is registered) the
+// historical RS256 applies. Fosite then selects the verification key by kid.
 func (c *ExtendedClient) GetTokenEndpointAuthSigningAlgorithm() string {
-	return "RS256"
+	if alg, ok := c.registeredSigningAlgorithm(); ok {
+		return alg
+	}
+	return string(jose.RS256)
+}
+
+func (c *ExtendedClient) registeredSigningAlgorithm() (string, bool) {
+	if c.JSONWebKeys == nil {
+		return "", false
+	}
+	resolved := ""
+	for _, k := range c.JSONWebKeys.Keys {
+		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
+		if _, allowed := clientAssertionAlgorithms[k.Algorithm]; !allowed {
+			return "", false
+		}
+		if resolved != "" && resolved != k.Algorithm {
+			return "", false
+		}
+		resolved = k.Algorithm
+	}
+	return resolved, resolved != ""
 }
 
 func (c *ExtendedClient) GetPostLogoutRedirectURIs() []string {
@@ -177,5 +214,6 @@ func ToFositeClient(c *model.OAuth2Client) fosite.Client {
 		ExchangeAllowedAudiences:    c.ExchangeAllowedAudiences,
 		AllowedSubjectTokenTypes:    c.AllowedSubjectTokenTypes,
 		TAPPolicy:                   c.TAPPolicy,
+		ClientKind:                  c.ClientKind,
 	}
 }

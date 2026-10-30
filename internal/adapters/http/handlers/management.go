@@ -381,6 +381,7 @@ func (h *ManagementHandler) CreateClient(c *gin.Context) {
 		Scopes:                   req.Scopes,
 		Audience:                 req.Audience,
 		Public:                   req.Public,
+		ClientKind:               req.ClientKind,
 		TokenEndpointAuthMethod:  req.TokenEndpointAuthMethod,
 		EnforcePKCE:              req.EnforcePKCE,
 		AllowedCORSOrigins:       req.AllowedCORSOrigins,
@@ -393,12 +394,16 @@ func (h *ManagementHandler) CreateClient(c *gin.Context) {
 		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,
 		TAPPolicy:                req.TAPPolicy,
 	}
-	_, _, err := h.OAuth2ClientUse.CreateClient(c.Request.Context(), client, req.Secret, c.ClientIP(), c.Request.UserAgent())
+	created, _, err := h.OAuth2ClientUse.CreateClient(c.Request.Context(), client, req.Secret, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
 		c.Error(payload.NewOperationAppError(http.StatusBadRequest, "OIDC client", "create", err))
 		return
 	}
-	logger.FromGin(c).Info("OIDC client created successfully", zap.String("client_id", req.ID), zap.String("target_tenant_id", req.TenantID), zap.String("protocol", "oidc"))
+	req.ClientKind = created.ClientKind
+	if created.IsWorkload() {
+		req.Secret = "" // omitempty: a workload create carries no secret field
+	}
+	logger.FromGin(c).Info("OIDC client created successfully", zap.String("client_id", req.ID), zap.String("target_tenant_id", req.TenantID), zap.String("protocol", "oidc"), zap.String("client_kind", string(created.ClientKind)))
 	c.JSON(http.StatusCreated, req)
 }
 
@@ -521,6 +526,7 @@ func (h *ManagementHandler) UpdateClient(c *gin.Context) {
 		Scopes:                   req.Scopes,
 		Audience:                 req.Audience,
 		Public:                   req.Public,
+		ClientKind:               req.ClientKind,
 		TokenEndpointAuthMethod:  req.TokenEndpointAuthMethod,
 		EnforcePKCE:              req.EnforcePKCE,
 		AllowedCORSOrigins:       req.AllowedCORSOrigins,
