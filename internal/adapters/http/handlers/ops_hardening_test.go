@@ -83,6 +83,10 @@ func TestOIDCE2E_CoreFlow_JWKSIsCacheableAndRevalidates(t *testing.T) {
 	env.cfg.JWKSCacheMaxAge = 90_000_000_000 // 90s
 	custom := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/.well-known/jwks.json", nil, nil)
 	assert.Equal(t, "public, max-age=90", custom.Header().Get("Cache-Control"))
+
+	env.cfg.JWKSCacheMaxAge = 0 // explicitly configured: revalidate on every use
+	zero := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/.well-known/jwks.json", nil, nil)
+	assert.Equal(t, "public, max-age=0", zero.Header().Get("Cache-Control"), "a configured zero must not fall back to the default")
 }
 
 func TestOIDCE2E_CoreFlow_TokenEndpointLimitsPerAuthenticatedClient(t *testing.T) {

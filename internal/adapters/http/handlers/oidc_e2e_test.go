@@ -78,6 +78,7 @@ func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 		DefaultTenantID:    "tenant-a",
 		ExternalLoginURL:   "",
 		ExternalConsentURL: "",
+		JWKSCacheMaxAge:    5 * time.Minute, // LoadConfig's default
 	}
 
 	require.NoError(t, db.Create(&models.TenantGORM{
