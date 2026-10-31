@@ -96,9 +96,10 @@ Creates a new scope for a specific tenant.
 Manage applications (Service Providers) that will authenticate users via OpenID Connect or OAuth2.
 
 ### `create-client`
-Registers a new OIDC client.
+Registers a new OIDC client through the client use case, with the same validation, hashing, tenant check and audit as the admin API. The tenant must exist.
 
 * **Usage:** `./shyntr create-client [flags]`
+* **Output:** stdout gets `client_id=<id>`. No secret is ever written to the log.
 * **Flags:**
 
 | Flag | Required | Default | Description |
@@ -106,25 +107,23 @@ Registers a new OIDC client.
 | `--tenant-id` | No       | `default` | The ID of the tenant this client belongs to. |
 | `--client-id` | No      | *Auto-generated UUID* | The unique Client ID. |
 | `--name` | No      | `New Client <id>` | The descriptive name of the application. |
-| `--secret` | No       | *Auto-generated 32-byte hex* | The Client Secret (ignored if `--public` is true). |
+| `--secret` | No | *Generated* | The Client Secret. It is stored hashed and never echoed. It is refused together with `--public`. |
+| `--print-secret` | No | `false` | When the secret is generated, print it **once** to stdout as `client_secret=<value>`. Without this flag the generated secret is not shown; rotate it with `update-client --secret` to know it. |
 | `--auth-method` | No       | `client_secret_basic` for confidential clients, `none` for public clients | The token endpoint authentication method. |
 | `--redirect-uris` | No      | `http://localhost:8080/callback` | Comma-separated list of allowed callback URLs. |
 | `--post-logout-uris` | No       | - | Comma-separated exact URIs allowed for redirection after logout. |
 | `--scopes` | No       | `openid, profile, email, offline_access` | Comma-separated scopes allowed for this client. |
 | `--audience` | No       | - | Comma-separated requested audiences. |
-| `--public` | No       | `false` | Set to true for SPA/Mobile apps (disables secret, enforces PKCE). |
+| `--public` | No       | `false` | Set to true for SPA/Mobile apps: `client_kind` `PUBLIC`, no secret, PKCE enforced. Without it the client is `CONFIDENTIAL`. |
 | `--skip-consent` | No       | `false` | Skip the user consent screen during authorization. |
 
-### `get-client`, `update-client`, `delete-client`
-* **Get Usage:** `./shyntr get-client [client_id]`
-* **Update Usage:** `./shyntr update-client [client_id] [--name] [--redirect-uris] [--post-logout-uris] [--scopes] [--secret]`
-* **Delete Usage:** `./shyntr delete-client [client_id]`
+### `get-client`, `update-client`, `delete-client`, `inject-jwks`
+These commands act on one client of one tenant: `--tenant <tenant_id>` is **required**, and the client is selected by `(tenant_id, client_id)`. A client id of another tenant is reported as not found and is not touched.
 
-### `inject-jwks`
-Directly injects a JWKS payload into an existing client's database record.
-
-* **Usage:** `./shyntr inject-jwks [client_id] [jwks_file]`
-* **Flags:** None
+* **Get Usage:** `./shyntr get-client [client_id] --tenant <tenant_id>`. The secret hash is shown as `[REDACTED]`. `get-oidc-connection` and `get-saml-connection` redact the upstream client secret and the SP private key the same way.
+* **Update Usage:** `./shyntr update-client [client_id] --tenant <tenant_id> [--name] [--redirect-uris] [--post-logout-uris] [--scopes] [--secret]`. The result is validated before it is stored; a public or WORKLOAD client refuses `--secret`.
+* **Delete Usage:** `./shyntr delete-client [client_id] --tenant <tenant_id>`
+* **Inject JWKS Usage:** `./shyntr inject-jwks [client_id] [jwks_file] --tenant <tenant_id>`. The file must be a JSON Web Key Set of **public** keys; a private key is refused.
 
 ---
 

@@ -97,3 +97,42 @@ func TestLimiter_ConcurrentUseNeverExceedsBurst(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, 10, allowed)
 }
+
+func TestLimiter_ExhaustedPeeksWithoutTakingATokenOrAddingAKey(t *testing.T) {
+	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	l := newWithClock(1, 2, c.now)
+
+	exhausted, _ := l.Exhausted("unseen")
+	assert.False(t, exhausted)
+	assert.Equal(t, 0, l.size(), "a peek must not track a key")
+
+	l.Allow("a")
+	exhausted, _ = l.Exhausted("a")
+	assert.False(t, exhausted, "one token left")
+	exhausted, _ = l.Exhausted("a")
+	assert.False(t, exhausted, "peeking does not spend it")
+
+	l.Allow("a")
+	exhausted, wait := l.Exhausted("a")
+	assert.True(t, exhausted)
+	assert.Equal(t, time.Second, wait)
+
+	c.advance(time.Second)
+	exhausted, _ = l.Exhausted("a")
+	assert.False(t, exhausted, "refilled")
+
+	var disabled *Limiter
+	exhausted, _ = disabled.Exhausted("a")
+	assert.False(t, exhausted)
+}
+
+func TestLimiter_BoundedKeepsAtMostMaxKeys(t *testing.T) {
+	l := NewBounded(1, 1, 3)
+	for _, k := range []string{"a", "b", "c", "d", "e"} {
+		ok, _ := l.Allow(k)
+		assert.True(t, ok, "a new key starts with a full bucket: %s", k)
+		assert.LessOrEqual(t, l.size(), 3)
+	}
+	ok, _ := l.Allow("e")
+	assert.False(t, ok, "the newest key is tracked and counted")
+}

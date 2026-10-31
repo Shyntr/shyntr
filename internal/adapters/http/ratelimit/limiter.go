@@ -24,6 +24,10 @@ type Limiter struct {
 	burst float64
 	now   func() time.Time
 
+	// maxKeys bounds the number of tracked keys; 0 means unbounded. A limiter keyed
+	// by client-supplied values (see NewBounded) needs it.
+	maxKeys int
+
 	mu        sync.Mutex
 	buckets   map[string]*bucket
 	lastSweep time.Time
@@ -32,6 +36,16 @@ type Limiter struct {
 // New returns a limiter. rate <= 0 disables it.
 func New(rate float64, burst int) *Limiter {
 	return newWithClock(rate, burst, time.Now)
+}
+
+// NewBounded returns a limiter that tracks at most maxKeys keys. It is meant for
+// keys an unauthenticated caller chooses: when the table is full after idle
+// eviction, one arbitrary tracked key is forgotten to make room, so memory stays
+// bounded and a flood of new keys cannot stop new keys from being counted.
+func NewBounded(rate float64, burst, maxKeys int) *Limiter {
+	l := newWithClock(rate, burst, time.Now)
+	l.maxKeys = maxKeys
+	return l
 }
 
 func newWithClock(rate float64, burst int, now func() time.Time) *Limiter {
@@ -55,31 +69,71 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if now.Sub(l.lastSweep) > idleTTL {
-		for k, b := range l.buckets {
-			if now.Sub(b.last) > idleTTL {
-				delete(l.buckets, k)
-			}
-		}
-		l.lastSweep = now
-	}
+	l.sweep(now)
 
 	b, ok := l.buckets[key]
 	if !ok {
+		if l.maxKeys > 0 && len(l.buckets) >= l.maxKeys {
+			for k := range l.buckets { // map order is unspecified: an arbitrary key
+				delete(l.buckets, k)
+				break
+			}
+		}
 		b = &bucket{tokens: l.burst, last: now}
 		l.buckets[key] = b
 	}
-	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens = math.Min(l.burst, b.tokens+elapsed*l.rate)
-	}
-	b.last = now
+	l.refill(b, now)
 
 	if b.tokens >= 1 {
 		b.tokens--
 		return true, 0
 	}
-	wait := time.Duration((1 - b.tokens) / l.rate * float64(time.Second))
-	return false, wait
+	return false, l.wait(b)
+}
+
+// Exhausted reports, without taking a token, whether key has none left, and how
+// long until it will. An untracked key is never exhausted and is not added.
+func (l *Limiter) Exhausted(key string) (bool, time.Duration) {
+	if !l.Enabled() {
+		return false, 0
+	}
+	now := l.now()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	b, ok := l.buckets[key]
+	if !ok {
+		return false, 0
+	}
+	l.refill(b, now)
+	if b.tokens >= 1 {
+		return false, 0
+	}
+	return true, l.wait(b)
+}
+
+func (l *Limiter) sweep(now time.Time) {
+	if now.Sub(l.lastSweep) <= idleTTL {
+		return
+	}
+	for k, b := range l.buckets {
+		if now.Sub(b.last) > idleTTL {
+			delete(l.buckets, k)
+		}
+	}
+	l.lastSweep = now
+}
+
+func (l *Limiter) refill(b *bucket, now time.Time) {
+	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens = math.Min(l.burst, b.tokens+elapsed*l.rate)
+	}
+	b.last = now
+}
+
+func (l *Limiter) wait(b *bucket) time.Duration {
+	return time.Duration((1 - b.tokens) / l.rate * float64(time.Second))
 }
 
 // size is the number of tracked keys (tests).

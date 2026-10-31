@@ -131,3 +131,50 @@ func TestOIDCE2E_CoreFlow_TokenEndpointLimitsPerAuthenticatedClient(t *testing.T
 	require.NoError(t, env.db.Model(&models.TokenExchangeAuditGORM{}).Where("reason = ?", string(model.ExchangeReasonRateLimited)).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
 }
+
+// S7b-2: failed client authentication is bounded per (tenant, claimed client id),
+// before fosite authenticates again. A successful authentication neither spends nor
+// resets the budget, and another client id is unaffected.
+func TestOIDCE2E_CoreFlow_TokenEndpointLimitsFailedClientAuthentication(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	createExchangeClient(t, env, "tenant-a", "exchange-a",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	createExchangeClient(t, env, "tenant-a", "exchange-b",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	env.oauth.TokenAuthFailureLimiter = ratelimit.NewBounded(0.001, 3, 100) // three failures, then effectively none
+
+	_, subjectToken, _ := mintTenantAToken(t, env)
+
+	// Successful authentications do not spend the failure budget.
+	for i := 0; i < 5; i++ {
+		rec, body := postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(subjectToken, exchangeAudienceA))
+		require.Equal(t, http.StatusOK, rec.Code, "success %d: %v", i, body)
+	}
+
+	for i := 0; i < 3; i++ {
+		rec, body := postExchangeWithBasic(t, env, "/t/tenant-a/oauth2/token", "exchange-a", "wrong-secret-0123456789", exchangeForm(subjectToken, exchangeAudienceA))
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "failure %d within the burst: %v", i, body)
+		assert.Equal(t, "invalid_client", body["error"])
+	}
+
+	before := exchangeAuditIDs(t, env)
+	rec, body := postExchangeWithBasic(t, env, "/t/tenant-a/oauth2/token", "exchange-a", "wrong-secret-0123456789", exchangeForm(subjectToken, exchangeAudienceA))
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "body: %v", body)
+	assert.Equal(t, "slow_down", body["error"])
+	retryAfter, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, retryAfter, 1)
+	row := requireOneNewExchangeAuditRow(t, env, before)
+	assert.Equal(t, string(model.ExchangeReasonRateLimited), row.Reason)
+	assert.Equal(t, "exchange-a", row.ClientID, "the claimed id, recorded for the operator")
+
+	// The claimed id is exhausted, so even the right secret waits: the check runs
+	// before authentication.
+	rec, body = postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(subjectToken, exchangeAudienceA))
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "body: %v", body)
+	assert.Nil(t, body["access_token"])
+
+	// Another client id keeps its own budget.
+	rec, body = postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-b", exchangeForm(subjectToken, exchangeAudienceA))
+	assert.Equal(t, http.StatusOK, rec.Code, "another client is unaffected: %v", body)
+}

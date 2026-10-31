@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/Shyntr/shyntr/internal/adapters/http/ratelimit"
 	"math"
@@ -47,7 +48,15 @@ type OAuth2Handler struct {
 	// TokenLimiter bounds /oauth2/token per (tenant, authenticated client) (S7b).
 	// Disabled when TOKEN_RATE_LIMIT_RPS is 0.
 	TokenLimiter *ratelimit.Limiter
+	// TokenAuthFailureLimiter bounds failed client authentication on /oauth2/token
+	// per (tenant, claimed client id) (S7b-2). Only invalid_client spends it; it is
+	// checked before fosite authenticates. Disabled when TOKEN_AUTH_FAILURE_RPS is 0.
+	TokenAuthFailureLimiter *ratelimit.Limiter
 }
+
+// authFailureLimiterMaxKeys bounds the failure limiter's table: its keys are client
+// ids an unauthenticated caller chooses.
+const authFailureLimiterMaxKeys = 100_000
 
 func NewOAuth2Handler(p *utils2.Provider, km utils2.KeyManager, cfg *config.Config, OAuth2ClientUse usecase.OAuth2ClientUseCase,
 	AuthReq usecase.AuthUseCase, OAuth2SessionUse usecase.OAuth2SessionUseCase, OIDCConnUse usecase.OIDCConnectionUseCase,
@@ -56,6 +65,7 @@ func NewOAuth2Handler(p *utils2.Provider, km utils2.KeyManager, cfg *config.Conf
 		OAuth2SessionUse: OAuth2SessionUse, TenantUse: TenantUse, OIDCConnUse: OIDCConnUse, ScopeUse: ScopeUse, JWKSCache: jwksCache}
 	if cfg != nil {
 		h.TokenLimiter = ratelimit.New(cfg.TokenRateLimitRPS, cfg.TokenRateLimitBurst)
+		h.TokenAuthFailureLimiter = ratelimit.NewBounded(cfg.TokenAuthFailureRPS, cfg.TokenAuthFailureBurst, authFailureLimiterMaxKeys)
 	}
 	return h
 }
@@ -463,12 +473,31 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	fositeEngine := h.Provider.GetFosite(tenantID)
 	ctx := context.WithValue(c.Request.Context(), consts.ContextKeyTenantID, tenantID)
 	ctx = context.WithValue(ctx, consts.ContextKeyTenantRoute, c.Param(consts.ContextKeyTenantID) != "")
+	// Failed-authentication limit (S7b-2), checked before fosite authenticates the
+	// client again. The key is the client id the request claims; it is never trusted,
+	// only counted, and only invalid_client spends it below.
+	failureKey := ""
+	if h.TokenAuthFailureLimiter.Enabled() {
+		failureKey = tenantID + "\x00" + claimedTokenClientID(c.Request)
+		if exhausted, wait := h.TokenAuthFailureLimiter.Exhausted(failureKey); exhausted {
+			logger.FromGin(c).Warn("Token endpoint failed-authentication limit exceeded", zap.String(consts.ContextKeyTenantID, tenantID))
+			if exchange := newExchangeAttempt(c.Request, tenantID); exchange != nil {
+				h.recordExchange(ctx, exchange.refused(nil, &model.ExchangeRefusal{Reason: model.ExchangeReasonRateLimited}, false))
+			}
+			writeSlowDown(c, wait, "Too many failed client authentications for this client; retry after the indicated delay.")
+			return
+		}
+	}
+
 	emptySession := model.NewJWTSession("", "")
 	ar, err := fositeEngine.NewAccessRequest(ctx, c.Request, emptySession)
 	// The form is parsed by fosite; only RFC 8693 requests get an exchange-audit row,
 	// exactly one per attempt, written once the outcome is known.
 	exchange := newExchangeAttempt(c.Request, tenantID)
 	if err != nil {
+		if failureKey != "" && errors.Is(err, fosite.ErrInvalidClient) {
+			h.TokenAuthFailureLimiter.Allow(failureKey)
+		}
 		logger.LogFositeError(c, err, "Failed to create access request in TokenEndpoint")
 		if exchange != nil {
 			h.recordExchange(ctx, exchange.refused(ar, err, false))
@@ -505,12 +534,7 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 		if exchange != nil {
 			h.recordExchange(ctx, exchange.refused(ar, &model.ExchangeRefusal{Reason: model.ExchangeReasonRateLimited}, false))
 		}
-		retryAfter := int(math.Ceil(wait.Seconds()))
-		if retryAfter < 1 {
-			retryAfter = 1
-		}
-		c.Header("Retry-After", strconv.Itoa(retryAfter))
-		payload.WriteOAuth2Error(c, http.StatusTooManyRequests, "slow_down", "Too many token requests for this client; retry after the indicated delay.", nil)
+		writeSlowDown(c, wait, "Too many token requests for this client; retry after the indicated delay.")
 		return
 	}
 
@@ -528,6 +552,71 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	}
 	h.OAuth2SessionUse.RecordTokenIssuance(ctx, ar.GetID(), tenantID, ar.GetClient().GetID(), c.ClientIP(), c.Request.UserAgent(), ar.GetGrantedScopes())
 	fositeEngine.WriteAccessResponse(ctx, c.Writer, ar, response)
+}
+
+// writeSlowDown answers 429 slow_down with a Retry-After of at least one second.
+func writeSlowDown(c *gin.Context, wait time.Duration, description string) {
+	retryAfter := int(math.Ceil(wait.Seconds()))
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	c.Header("Retry-After", strconv.Itoa(retryAfter))
+	payload.WriteOAuth2Error(c, http.StatusTooManyRequests, "slow_down", description, nil)
+}
+
+// claimedTokenClientID is the client id a token request names, in the order fosite
+// authenticates: a client assertion (client_id, else the assertion's unverified
+// "sub"), HTTP Basic (the URL-decoded username, RFC 6749 §2.3.1), then the
+// client_id parameter. It only keys the failed-authentication limit and is never
+// trusted. The form is parsed here with fosite's own limit.
+func claimedTokenClientID(r *http.Request) string {
+	if err := r.ParseMultipartForm(1 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		return ""
+	}
+	id := ""
+	switch {
+	case r.PostForm.Get("client_assertion_type") != "":
+		id = r.PostForm.Get("client_id")
+		if id == "" {
+			id = unverifiedAssertionSubject(r.PostForm.Get("client_assertion"))
+		}
+	default:
+		if user, _, ok := r.BasicAuth(); ok {
+			if decoded, err := url.QueryUnescape(user); err == nil {
+				user = decoded
+			}
+			id = user
+		} else {
+			id = r.PostForm.Get("client_id")
+		}
+	}
+	if len(id) > maxClaimedClientID {
+		id = id[:maxClaimedClientID]
+	}
+	return id
+}
+
+// maxClaimedClientID bounds a limiter key built from client input.
+const maxClaimedClientID = 255
+
+// unverifiedAssertionSubject reads "sub" from a JWT without verifying it. The value
+// is used only as a limiter key.
+func unverifiedAssertionSubject(assertion string) string {
+	parts := strings.Split(assertion, ".")
+	if len(parts) != 3 || len(parts[1]) > 8192 {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Subject string `json:"sub"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return ""
+	}
+	return claims.Subject
 }
 
 // Logout godoc
