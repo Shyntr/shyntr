@@ -218,10 +218,29 @@ func (f *fixture) exchange(t *testing.T, subjectToken, audience string) response
 	return f.post(t, f.tokenURL(), f.exchangeForm(t, subjectToken, audience))
 }
 
+// tokenFields are response members that carry bearer material. They are never
+// printed, above all when a negative case unexpectedly succeeds and the response
+// holds a live token.
+var tokenFields = []string{"access_token", "refresh_token", "id_token", "issued_token", "token"}
+
+// redacted returns a copy of a response body that is safe to print.
+func redacted(body map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(body))
+	for k, v := range body {
+		out[k] = v
+	}
+	for _, k := range tokenFields {
+		if _, ok := out[k]; ok {
+			out[k] = "[redacted]"
+		}
+	}
+	return out
+}
+
 func requireError(t *testing.T, r response, status int, code string) {
 	t.Helper()
 	if r.status != status || r.body["error"] != code {
-		t.Fatalf("want %d %s, got %d %v", status, code, r.status, r.body)
+		t.Fatalf("want %d %s, got %d %v", status, code, r.status, redacted(r.body))
 	}
 }
 
@@ -237,11 +256,11 @@ func (f *fixture) issue(t *testing.T) (string, response) {
 	t.Helper()
 	r := f.exchange(t, f.subjectAssertion(t, nil), targetAudience)
 	if r.status != http.StatusOK {
-		t.Fatalf("exchange: want 200, got %d %v", r.status, r.body)
+		t.Fatalf("exchange: want 200, got %d %v", r.status, redacted(r.body))
 	}
 	token, _ := r.body["access_token"].(string)
 	if token == "" {
-		t.Fatalf("exchange: no access_token in %v", r.body)
+		t.Fatalf("exchange: no access_token in %v", redacted(r.body))
 	}
 	return token, r
 }
@@ -370,7 +389,7 @@ func TestConformance_ReplayedSubjectAssertionRefused(t *testing.T) {
 	f := setup(t)
 	assertion := f.subjectAssertion(t, nil)
 	if r := f.exchange(t, assertion, targetAudience); r.status != http.StatusOK {
-		t.Fatalf("first use: want 200, got %d %v", r.status, r.body)
+		t.Fatalf("first use: want 200, got %d %v", r.status, redacted(r.body))
 	}
 	requireError(t, f.exchange(t, assertion, targetAudience), http.StatusBadRequest, "invalid_request")
 }
@@ -424,7 +443,7 @@ func TestConformance_IssuedTokenIntrospectsActive(t *testing.T) {
 	ccResp := f.post(t, f.tokenURL(), cc)
 	callerToken, _ := ccResp.body["access_token"].(string)
 	if ccResp.status != http.StatusOK || callerToken == "" {
-		t.Fatalf("client_credentials for the introspecting client: want 200, got %d %v", ccResp.status, ccResp.body)
+		t.Fatalf("client_credentials for the introspecting client: want 200, got %d %v", ccResp.status, redacted(ccResp.body))
 	}
 
 	form := url.Values{}
@@ -445,9 +464,26 @@ func TestConformance_IssuedTokenIntrospectsActive(t *testing.T) {
 		t.Fatalf("introspect: response is not JSON: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK || body["active"] != true {
-		t.Fatalf("introspection: want 200 active=true, got %d %v", resp.StatusCode, body)
+		t.Fatalf("introspection: want 200 active=true, got %d %v", resp.StatusCode, redacted(body))
 	}
 	if body["sub"] != "user:alice" {
 		t.Errorf("introspection sub: want user:alice, got %v", body["sub"])
+	}
+}
+
+// TestRedacted keeps bearer material out of failure output (it needs no server).
+func TestRedacted(t *testing.T) {
+	body := map[string]interface{}{"access_token": "eyJ.live.token", "refresh_token": "rt", "error": "invalid_request", "issued_token_type": tokenTypeAccess}
+	out := fmt.Sprint(redacted(body))
+	for _, secret := range []string{"eyJ.live.token", "rt]", "rt "} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("redacted output leaks %q: %s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "invalid_request") || !strings.Contains(out, tokenTypeAccess) {
+		t.Fatalf("redaction must keep non-token fields: %s", out)
+	}
+	if body["access_token"] != "eyJ.live.token" {
+		t.Fatal("redacted must not modify the original body")
 	}
 }
