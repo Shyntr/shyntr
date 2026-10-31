@@ -472,6 +472,66 @@ func TestConformance_IssuedTokenIntrospectsActive(t *testing.T) {
 	}
 }
 
+// TestConformance_ClientCredentialsTokenShape: the WORKLOAD client's own
+// client_credentials token has the RFC 9068 §2.2 shape (slice S7c).
+func TestConformance_ClientCredentialsTokenShape(t *testing.T) {
+	f := setup(t)
+
+	form := url.Values{}
+	form.Set("grant_type", "client_credentials")
+	form.Set("scope", "openid profile")
+	form.Set("client_id", f.clientID)
+	form.Set("client_assertion_type", clientAssertionJWT)
+	form.Set("client_assertion", f.clientAssertion(t))
+	r := f.post(t, f.tokenURL(), form)
+	token, _ := r.body["access_token"].(string)
+	if r.status != http.StatusOK || token == "" {
+		t.Fatalf("client_credentials: want 200, got %d %v", r.status, redacted(r.body))
+	}
+
+	parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.RS256, jose.ES256})
+	if err != nil {
+		t.Fatalf("access token is not a signed JWT: %v", err)
+	}
+	header := parsed.Headers[0]
+	if typ, _ := header.ExtraHeaders[jose.HeaderType].(string); typ != "at+jwt" {
+		t.Errorf("typ: want at+jwt, got %q", typ)
+	}
+	set := f.jwks(t)
+	matches := set.Key(header.KeyID)
+	if len(matches) != 1 {
+		t.Fatalf("kid %q must name exactly one JWKS entry, got %d", header.KeyID, len(matches))
+	}
+	claims := map[string]interface{}{}
+	if err := parsed.Claims(matches[0].Key, &claims); err != nil {
+		t.Fatalf("access token does not verify against its JWKS key: %v", err)
+	}
+
+	var discovery map[string]interface{}
+	f.get(t, f.tenantURL("/.well-known/openid-configuration"), &discovery)
+	if claims["iss"] == nil || claims["iss"] != discovery["issuer"] {
+		t.Errorf("iss: want the tenant issuer %v, got %v", discovery["issuer"], claims["iss"])
+	}
+	if claims["client_id"] != f.clientID {
+		t.Errorf("client_id: want %s, got %v", f.clientID, claims["client_id"])
+	}
+	if claims["sub"] != f.clientID {
+		t.Errorf("sub: want the client id %s, got %v", f.clientID, claims["sub"])
+	}
+	scp := audienceList(claims["scp"])
+	if len(scp) != 2 || !((scp[0] == "openid" && scp[1] == "profile") || (scp[0] == "profile" && scp[1] == "openid")) {
+		t.Errorf("scp: want [openid profile], got %v", claims["scp"])
+	}
+	if s, _ := claims["jti"].(string); s == "" {
+		t.Errorf("jti: want a value, got %v", claims["jti"])
+	}
+	iat, _ := claims["iat"].(float64)
+	exp, _ := claims["exp"].(float64)
+	if iat == 0 || exp <= iat {
+		t.Errorf("lifetime: want 0 < iat < exp, got iat=%v exp=%v", iat, exp)
+	}
+}
+
 // TestRedacted keeps bearer material out of failure output (it needs no server).
 func TestRedacted(t *testing.T) {
 	body := map[string]interface{}{"access_token": "eyJ.live.token", "refresh_token": "rt", "error": "invalid_request", "issued_token_type": tokenTypeAccess}

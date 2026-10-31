@@ -260,4 +260,7 @@ The suite proves these assertions:
   - a client assertion whose algorithm does not match the registered key
     (`invalid_client`).
 - The issued token introspects as active for the client that received it.
+- The client's own `client_credentials` token has the RFC 9068 §2.2 shape: `typ`
+  `at+jwt`, the tenant `iss`, `client_id` and `sub` equal to the client, `scp`,
+  `jti`, `iat` and `exp` (slice S7c).
 

@@ -119,9 +119,7 @@ func TestOIDCE2E_CoreFlow_WorkloadClient_ClientCredentialsWithES256Assertion(t *
 
 	// The point of this test is authentication: an ES256 client_assertion against an
 	// ES256-registered key is accepted and a token signed by the tenant key comes back.
-	// The claim shape of client_credentials tokens is pre-existing behaviour and not
-	// part of S3 (the authorization-code and exchange paths set client_id/scope; the
-	// client_credentials path relies on fosite defaults).
+	// The full claim shape is asserted in client_credentials_shape_test.go (S7c).
 	claims := decodeIssued(t, env, issued)
 	assert.NotEmpty(t, claims["jti"])
 	assert.NotEmpty(t, claims["exp"])
