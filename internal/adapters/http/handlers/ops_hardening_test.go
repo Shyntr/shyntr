@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Shyntr/shyntr/internal/adapters/http/handlers"
@@ -177,4 +179,43 @@ func TestOIDCE2E_CoreFlow_TokenEndpointLimitsFailedClientAuthentication(t *testi
 	// Another client id keeps its own budget.
 	rec, body = postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-b", exchangeForm(subjectToken, exchangeAudienceA))
 	assert.Equal(t, http.StatusOK, rec.Code, "another client is unaffected: %v", body)
+}
+
+// Concurrent guesses for one client id cannot all pass the failure limit before any
+// failure is counted: the budget is reserved before authentication (Codex P1 on #75).
+func TestOIDCE2E_CoreFlow_TokenEndpointFailureLimitHoldsUnderConcurrency(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	createExchangeClient(t, env, "tenant-a", "exchange-a",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	env.oauth.TokenAuthFailureLimiter = ratelimit.NewBounded(0.001, 3, 100)
+
+	_, subjectToken, _ := mintTenantAToken(t, env)
+
+	const guesses = 20
+	codes := make(chan int, guesses)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < guesses; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/t/tenant-a/oauth2/token", strings.NewReader(exchangeForm(subjectToken, exchangeAudienceA).Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.SetBasicAuth("exchange-a", "wrong-secret-0123456789")
+			rec := httptest.NewRecorder()
+			env.router.ServeHTTP(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+
+	counts := map[int]int{}
+	for code := range codes {
+		counts[code]++
+	}
+	assert.Equal(t, 3, counts[http.StatusUnauthorized], "only the burst reaches authentication: %v", counts)
+	assert.Equal(t, guesses-3, counts[http.StatusTooManyRequests], "the rest are refused before authentication: %v", counts)
 }
