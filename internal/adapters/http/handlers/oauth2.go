@@ -641,6 +641,9 @@ func applyClientCredentialsClaims(ar fosite.AccessRequester, issuer string) {
 	}
 	claims.Extra["client_id"] = clientID
 	session.Subject = clientID
+	// The subject is a client, not an end-user: mark the session so UserInfo never
+	// resolves it to a login (a client id may equal a user's subject in the tenant).
+	session.ClientCredentials = true
 }
 
 // Logout godoc
@@ -856,6 +859,12 @@ func (h *OAuth2Handler) UserInfo(c *gin.Context) {
 	sess, ok := accessRequest.GetSession().(*model.JWTSession)
 	if !ok {
 		payload.WriteOAuth2Error(c, http.StatusBadRequest, "invalid_request", "The token session could not be processed for the UserInfo response.", nil)
+		return
+	}
+	// A client_credentials token represents no end-user (OIDC Core §5.3): its
+	// subject is the client itself and must never be resolved to a user's login.
+	if sess.ClientCredentials {
+		payload.WriteOAuth2Error(c, http.StatusUnauthorized, "invalid_token", "The access token was issued to a client for itself and represents no end-user.", nil)
 		return
 	}
 
