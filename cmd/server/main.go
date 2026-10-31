@@ -25,6 +25,7 @@ import (
 
 	"github.com/Shyntr/shyntr/config"
 	"github.com/Shyntr/shyntr/internal/adapters/audit"
+	"github.com/Shyntr/shyntr/internal/adapters/cli"
 	router "github.com/Shyntr/shyntr/internal/adapters/http"
 	"github.com/Shyntr/shyntr/internal/adapters/iam"
 	ldapadapter "github.com/Shyntr/shyntr/internal/adapters/ldap"
@@ -1143,8 +1144,61 @@ func main() {
 		},
 	}
 
+	var seedFile string
+	var seedClientCmd = &cobra.Command{
+		Use:   "seed-client",
+		Short: "Create or update one OIDC client from a JSON file (idempotent, through the use cases)",
+		Long: "Reads one client in the management API's create shape and upserts it by (tenant_id, client_id) " +
+			"through the same use cases as the admin API (validation, hashing, audit). Creates the tenant if it " +
+			"is missing. Prints the client id only; never key or secret material.",
+		Args: cobra.NoArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			if seedFile == "" {
+				log.Fatal("--file is required")
+			}
+			raw, err := os.ReadFile(seedFile)
+			if err != nil {
+				log.Fatalf("Failed to read seed file: %v", err)
+			}
+
+			cfg := config.LoadConfig()
+			logger.InitLogger(cfg.LogLevel)
+			db, err := persistence.ConnectDB(cfg)
+			if err != nil {
+				log.Fatalf("Database connection failed: %v", err)
+			}
+
+			auditLogger := audit.NewAuditLogger(db)
+			tenantRepository := repository.NewTenantRepository(db)
+			outboundGuard := security.NewOutboundGuard(repository.NewOutboundPolicyRepository(db), cfg.SkipTLSVerify)
+			clientUseCase := usecase.NewOAuth2ClientUseCase(
+				repository.NewOAuth2ClientRepository(db),
+				repository.NewOIDCConnectionRepository(db),
+				tenantRepository,
+				auditLogger,
+				iam.NewFositeSecretHasher(&fosite.Config{GlobalSecret: []byte(cfg.AppSecret)}),
+				utils2.NewKeyManager(repository.NewCryptoKeyRepository(db), cfg),
+				outboundGuard,
+				cfg,
+			)
+			tenantUseCase := usecase.NewTenantUseCase(tenantRepository, auditLogger, repository.NewScopeRepository(db))
+
+			result, err := cli.SeedClient(context.Background(), clientUseCase, tenantUseCase, raw)
+			if err != nil {
+				log.Fatalf("Seed failed: %v", err)
+			}
+			action := "updated"
+			if result.Created {
+				action = "created"
+			}
+			fmt.Printf("seed-client: %s %s client %q in tenant %q\n", action, result.ClientKind, result.ClientID, result.TenantID)
+		},
+	}
+	seedClientCmd.Flags().StringVar(&seedFile, "file", "", "Path to one client JSON document (management create shape)")
+
 	rootCmd.AddCommand(
 		migrateCmd,
+		seedClientCmd,
 		createTenantCmd, getTenantCmd, updateTenantCmd, deleteTenantCmd,
 		createScopeCmd, getScopeCmd, updateScopeCmd, deleteScopeCmd,
 		createClientCmd, getClientCmd, updateClientCmd, deleteClientCmd, injectJWKSCmd,
