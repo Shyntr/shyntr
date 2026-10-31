@@ -37,9 +37,7 @@ import (
 	utils2 "github.com/Shyntr/shyntr/internal/application/utils"
 	"github.com/Shyntr/shyntr/internal/application/worker"
 	"github.com/Shyntr/shyntr/internal/domain/model"
-	shcrypto "github.com/Shyntr/shyntr/pkg/crypto"
 	"github.com/Shyntr/shyntr/pkg/logger"
-	"github.com/Shyntr/shyntr/pkg/utils"
 	"github.com/crewjam/saml"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -47,7 +45,23 @@ import (
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
+	"gorm.io/gorm"
 )
+
+// newClientUseCase builds the OAuth2 client use case for a CLI command, so CLI
+// writes get the admin API's validation, hashing and audit.
+func newClientUseCase(cfg *config.Config, db *gorm.DB) usecase.OAuth2ClientUseCase {
+	return usecase.NewOAuth2ClientUseCase(
+		repository.NewOAuth2ClientRepository(db),
+		repository.NewOIDCConnectionRepository(db),
+		repository.NewTenantRepository(db),
+		audit.NewAuditLogger(db),
+		iam.NewFositeSecretHasher(&fosite.Config{GlobalSecret: []byte(cfg.AppSecret)}),
+		utils2.NewKeyManager(repository.NewCryptoKeyRepository(db), cfg),
+		security.NewOutboundGuard(repository.NewOutboundPolicyRepository(db), cfg.SkipTLSVerify),
+		cfg,
+	)
+}
 
 func printJSON(v interface{}) {
 	b, err := json.MarshalIndent(v, "", "  ")
@@ -361,13 +375,16 @@ func main() {
 	// ==========================================
 
 	var (
-		clientID, clientName, clientSecret, authMethod                         string
+		clientID, clientName, clientSecret, authMethod, clientTenant           string
 		redirectURIs, postLogoutURIs, clientScopes, clientAudience, grantTypes []string
-		isPublic, skipConsent                                                  bool
+		isPublic, skipConsent, printSecret                                     bool
 	)
 	var createClientCmd = &cobra.Command{
 		Use:   "create-client",
 		Short: "Create OIDC Client",
+		Long: "Creates an OIDC client through the client use case (validation, hashing, audit). A secret given " +
+			"with --secret is stored hashed and never echoed. Without --secret a confidential client gets a " +
+			"generated secret, printed once to stdout only with --print-secret.",
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.LoadConfig()
 			db, err := persistence.ConnectDB(cfg)
@@ -375,96 +392,43 @@ func main() {
 				log.Fatalf("Database connection failed: %v", err)
 			}
 
-			if tenantID == "" {
-				tenantID = "default"
-			}
-			if clientID == "" {
-				clientID = uuid.New().String()
-			}
-			if clientName == "" {
-				clientName = "New Client " + clientID
-			}
-			if clientSecret == "" && !isPublic {
-				clientSecret, err = utils.GenerateRandomHex(32)
-				if err != nil {
-					log.Fatalf("Failed to generate client secret: %v", err)
-				}
-			}
-			if len(redirectURIs) == 0 {
-				redirectURIs = []string{"http://localhost:8080/callback"}
-			}
-			if len(clientScopes) == 0 {
-				clientScopes = []string{"openid", "profile", "email", "offline_access"}
+			result, err := cli.CreateCLIClient(context.Background(), newClientUseCase(cfg, db), cli.CreateClientOptions{
+				TenantID:       tenantID,
+				ClientID:       clientID,
+				Name:           clientName,
+				Secret:         clientSecret,
+				AuthMethod:     authMethod,
+				RedirectURIs:   redirectURIs,
+				PostLogoutURIs: postLogoutURIs,
+				Scopes:         clientScopes,
+				Audience:       clientAudience,
+				GrantTypes:     grantTypes,
+				Public:         isPublic,
+				SkipConsent:    skipConsent,
+			})
+			if err != nil {
+				log.Fatalf("create-client: %v", err)
 			}
 
-			hashedSecret := ""
-			if clientSecret != "" {
-				fositeCfg := &fosite.Config{GlobalSecret: []byte(cfg.AppSecret)}
-				hashedSecret, err = shcrypto.HashSecret(context.Background(), fositeCfg, clientSecret)
-				if err != nil {
-					log.Fatalf("Failed to hash client secret: %v", err)
-				}
-			}
-
-			if authMethod == "" {
-				authMethod = "client_secret_basic"
-			}
-			if isPublic {
-				authMethod = "none"
-			}
-
-			if len(grantTypes) == 0 {
-				grantTypes = []string{"authorization_code"}
-				if !isPublic {
-					grantTypes = append(grantTypes, "client_credentials")
-				}
-			}
-
-			client := models.OAuth2ClientGORM{
-				ID:                      clientID,
-				TenantID:                tenantID,
-				Name:                    clientName,
-				Secret:                  hashedSecret,
-				RedirectURIs:            redirectURIs,
-				PostLogoutRedirectURIs:  postLogoutURIs,
-				Audience:                clientAudience,
-				GrantTypes:              grantTypes,
-				ResponseTypes:           []string{"code"},
-				ResponseModes:           []string{"query", "form_post"},
-				Scopes:                  clientScopes,
-				TokenEndpointAuthMethod: authMethod,
-				Public:                  isPublic,
-				EnforcePKCE:             true, // OAuth 2.1 Requirement
-				SkipConsent:             skipConsent,
-			}
-
-			if err := db.Create(&client).Error; err != nil {
-				log.Fatalf("Failed: %v", err)
-			}
-
-			log.Printf("Client Created Successfully!")
-			log.Printf("Tenant: %s", client.TenantID)
-			log.Printf("Client ID: %s", client.ID)
-			if !isPublic {
-				log.Printf("Client Secret: %s", clientSecret)
-			}
+			cli.ReportCreated(os.Stdout, log.Writer(), result, printSecret)
 		},
 	}
 	createClientCmd.Flags().StringVar(&tenantID, "tenant-id", "default", "Tenant ID")
 	createClientCmd.Flags().StringVar(&clientID, "client-id", "", "Client ID (Auto-generated if empty)")
 	createClientCmd.Flags().StringVar(&clientName, "name", "", "Client Name")
-	createClientCmd.Flags().StringVar(&clientSecret, "secret", "", "Client Secret (Auto-generated if empty)")
+	createClientCmd.Flags().StringVar(&clientSecret, "secret", "", "Client Secret, stored hashed and never echoed (generated if empty; see --print-secret)")
 	createClientCmd.Flags().StringVar(&authMethod, "auth-method", "", "Token endpoint authentication method")
 	createClientCmd.Flags().StringSliceVar(&redirectURIs, "redirect-uris", nil, "Comma separated Redirect URIs")
 	createClientCmd.Flags().StringSliceVar(&postLogoutURIs, "post-logout-uris", nil, "Comma separated Post Logout URIs")
 	createClientCmd.Flags().StringSliceVar(&clientScopes, "scopes", nil, "Comma separated scopes")
 	createClientCmd.Flags().StringSliceVar(&clientAudience, "audience", nil, "Comma separated audiences")
-	createClientCmd.Flags().BoolVar(&isPublic, "public", false, "Is Public Client (SPA/Mobile)")
+	createClientCmd.Flags().BoolVar(&isPublic, "public", false, "Is Public Client (SPA/Mobile): client_kind PUBLIC, no secret")
 	createClientCmd.Flags().BoolVar(&skipConsent, "skip-consent", false, "Skip user consent screen")
+	createClientCmd.Flags().BoolVar(&printSecret, "print-secret", false, "Print a generated client secret once to stdout (it is never logged)")
 
 	var injectJWKSCmd = &cobra.Command{
 		Use:   "inject-jwks [client_id] [jwks_file]",
-		Short: "Directly injects a JWKS payload into the client's database record",
+		Short: "Store a public JWKS on a client of one tenant",
 		Args:  cobra.ExactArgs(2),
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.LoadConfig()
@@ -476,20 +440,16 @@ func main() {
 			if err != nil {
 				log.Fatalf("Failed to read JWKS file: %v", err)
 			}
-
-			result := db.Exec(`UPDATE o_auth2_clients SET json_web_keys = ? WHERE id = ?`, string(jwksBytes), args[0])
-			if result.Error != nil {
-				log.Fatalf("Failed to inject JWKS: %v", result.Error)
+			if err := cli.InjectTenantClientJWKS(context.Background(), repository.NewOAuth2ClientRepository(db), clientTenant, args[0], jwksBytes); err != nil {
+				log.Fatalf("inject-jwks: %v", err)
 			}
-			if result.RowsAffected == 0 {
-				log.Fatalf("Client %s not found", args[0])
-			}
-			log.Printf("Successfully injected JWKS into client %s. Fosite will now recognize the Public Key.", args[0])
+			audit.NewAuditLogger(db).Log(clientTenant, "system_cli", "cli.client.oidc.jwks", "127.0.0.1", "shyntr-cli", map[string]interface{}{"client_id": args[0]})
+			log.Printf("JWKS stored on client %q in tenant %q.", args[0], clientTenant)
 		},
 	}
 	var getClientCmd = &cobra.Command{
 		Use:   "get-client [client_id]",
-		Short: "Get OIDC Client details",
+		Short: "Get OIDC Client details (secret hash redacted)",
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.LoadConfig()
@@ -497,9 +457,9 @@ func main() {
 			if err != nil {
 				log.Fatalf("Database connection failed: %v", err)
 			}
-			var client models.OAuth2ClientGORM
-			if err := db.First(&client, "id = ?", args[0]).Error; err != nil {
-				log.Fatalf("Client not found: %v", err)
+			client, err := cli.GetTenantClient(context.Background(), repository.NewOAuth2ClientRepository(db), clientTenant, args[0])
+			if err != nil {
+				log.Fatalf("get-client: %v", err)
 			}
 			printJSON(client)
 		},
@@ -510,46 +470,21 @@ func main() {
 		Short: "Update OIDC Client details",
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
+			changes := cli.ClientChanges{Name: clientName, RedirectURIs: redirectURIs, PostLogoutURIs: postLogoutURIs, Scopes: clientScopes, Secret: clientSecret}
+			if changes.IsEmpty() {
+				log.Println("No changes detected.")
+				return
+			}
 			cfg := config.LoadConfig()
 			db, err := persistence.ConnectDB(cfg)
 			if err != nil {
 				log.Fatalf("Database connection failed: %v", err)
 			}
-			auditLogger := audit.NewAuditLogger(db)
-			updates := make(map[string]interface{})
-			if clientName != "" {
-				updates["name"] = clientName
+			hasher := iam.NewFositeSecretHasher(&fosite.Config{GlobalSecret: []byte(cfg.AppSecret)})
+			if err := cli.UpdateTenantClient(context.Background(), repository.NewOAuth2ClientRepository(db), hasher, clientTenant, args[0], changes); err != nil {
+				log.Fatalf("update-client: %v", err)
 			}
-			if len(redirectURIs) > 0 {
-				updates["redirect_uris"] = pq.StringArray(redirectURIs)
-			}
-			if len(postLogoutURIs) > 0 {
-				updates["post_logout_redirect_uris"] = pq.StringArray(postLogoutURIs)
-			}
-			if len(clientScopes) > 0 {
-				updates["scopes"] = pq.StringArray(clientScopes)
-			}
-			if clientSecret != "" {
-				fositeCfg := &fosite.Config{GlobalSecret: []byte(cfg.AppSecret)}
-				hashed, hashErr := shcrypto.HashSecret(context.Background(), fositeCfg, clientSecret)
-				if hashErr != nil {
-					log.Fatalf("Failed to hash client secret: %v", hashErr)
-				}
-				updates["secret"] = hashed
-			}
-			if len(updates) == 0 {
-				log.Println("No changes detected.")
-				return
-			}
-
-			var client models.OAuth2ClientGORM
-			if err := db.Select("tenant_id").First(&client, "id = ?", args[0]).Error; err != nil {
-				log.Fatalf("Client not found: %v", err)
-			}
-			if err := db.Model(&models.OAuth2ClientGORM{}).Where("id = ?", args[0]).Updates(updates).Error; err != nil {
-				log.Fatalf("Update failed: %v", err)
-			}
-			auditLogger.Log(client.TenantID, "system_cli", "cli.client.oidc.update", "127.0.0.1", "shyntr-cli", map[string]interface{}{"client_id": args[0]})
+			audit.NewAuditLogger(db).Log(clientTenant, "system_cli", "cli.client.oidc.update", "127.0.0.1", "shyntr-cli", map[string]interface{}{"client_id": args[0]})
 			log.Println("Client updated.")
 		},
 	}
@@ -557,11 +492,11 @@ func main() {
 	updateClientCmd.Flags().StringSliceVar(&redirectURIs, "redirect-uris", nil, "New Redirect URIs")
 	updateClientCmd.Flags().StringSliceVar(&postLogoutURIs, "post-logout-uris", nil, "New Post Logout URIs")
 	updateClientCmd.Flags().StringSliceVar(&clientScopes, "scopes", nil, "New Scopes")
-	updateClientCmd.Flags().StringVar(&clientSecret, "secret", "", "New Client Secret")
+	updateClientCmd.Flags().StringVar(&clientSecret, "secret", "", "New Client Secret (stored hashed, never echoed)")
 
 	var deleteClientCmd = &cobra.Command{
 		Use:   "delete-client [client_id]",
-		Short: "DeleteByClient OIDC Client",
+		Short: "Delete an OIDC client of one tenant",
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.LoadConfig()
@@ -569,17 +504,21 @@ func main() {
 			if err != nil {
 				log.Fatalf("Database connection failed: %v", err)
 			}
-			auditLogger := audit.NewAuditLogger(db)
-			var client models.OAuth2ClientGORM
-			if err := db.Select("tenant_id").First(&client, "id = ?", args[0]).Error; err != nil {
-				log.Fatalf("Client not found: %v", err)
+			if err := cli.DeleteTenantClient(context.Background(), repository.NewOAuth2ClientRepository(db), clientTenant, args[0]); err != nil {
+				log.Fatalf("delete-client: %v", err)
 			}
-			if err := db.Delete(&models.OAuth2ClientGORM{}, "id = ?", args[0]).Error; err != nil {
-				log.Fatalf("DeleteByClient failed: %v", err)
-			}
-			auditLogger.Log(client.TenantID, "system_cli", "cli.client.oidc.delete", "127.0.0.1", "shyntr-cli", map[string]interface{}{"client_id": args[0]})
+			audit.NewAuditLogger(db).Log(clientTenant, "system_cli", "cli.client.oidc.delete", "127.0.0.1", "shyntr-cli", map[string]interface{}{"client_id": args[0]})
 			log.Println("Client deleted.")
 		},
+	}
+
+	// The four commands that act on an existing client select by (tenant, id); the
+	// tenant is a required flag and there is no id-only fallback.
+	for _, c := range []*cobra.Command{injectJWKSCmd, getClientCmd, updateClientCmd, deleteClientCmd} {
+		c.Flags().StringVar(&clientTenant, "tenant", "", "Tenant ID of the client (required)")
+		if err := c.MarkFlagRequired("tenant"); err != nil {
+			log.Fatalf("flag setup: %v", err)
+		}
 	}
 
 	// ==========================================
@@ -821,7 +760,7 @@ func main() {
 			if err := db.First(&conn, "id = ?", args[0]).Error; err != nil {
 				log.Fatalf("Not Found: %v", err)
 			}
-			printJSON(conn)
+			printJSON(cli.RedactedSAMLConnection(conn))
 		},
 	}
 
@@ -930,7 +869,7 @@ func main() {
 			if err := db.First(&conn, "id = ?", args[0]).Error; err != nil {
 				log.Fatalf("Not Found: %v", err)
 			}
-			printJSON(conn)
+			printJSON(cli.RedactedOIDCConnection(conn))
 		},
 	}
 
@@ -1168,22 +1107,9 @@ func main() {
 				log.Fatalf("Database connection failed: %v", err)
 			}
 
-			auditLogger := audit.NewAuditLogger(db)
-			tenantRepository := repository.NewTenantRepository(db)
-			outboundGuard := security.NewOutboundGuard(repository.NewOutboundPolicyRepository(db), cfg.SkipTLSVerify)
-			clientUseCase := usecase.NewOAuth2ClientUseCase(
-				repository.NewOAuth2ClientRepository(db),
-				repository.NewOIDCConnectionRepository(db),
-				tenantRepository,
-				auditLogger,
-				iam.NewFositeSecretHasher(&fosite.Config{GlobalSecret: []byte(cfg.AppSecret)}),
-				utils2.NewKeyManager(repository.NewCryptoKeyRepository(db), cfg),
-				outboundGuard,
-				cfg,
-			)
-			tenantUseCase := usecase.NewTenantUseCase(tenantRepository, auditLogger, repository.NewScopeRepository(db))
+			tenantUseCase := usecase.NewTenantUseCase(repository.NewTenantRepository(db), audit.NewAuditLogger(db), repository.NewScopeRepository(db))
 
-			result, err := cli.SeedClient(context.Background(), clientUseCase, tenantUseCase, raw)
+			result, err := cli.SeedClient(context.Background(), newClientUseCase(cfg, db), tenantUseCase, raw)
 			if err != nil {
 				log.Fatalf("Seed failed: %v", err)
 			}

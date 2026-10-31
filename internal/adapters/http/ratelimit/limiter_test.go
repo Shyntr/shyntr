@@ -97,3 +97,45 @@ func TestLimiter_ConcurrentUseNeverExceedsBurst(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, 10, allowed)
 }
+
+func TestLimiter_RefundReturnsAReservedToken(t *testing.T) {
+	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	l := newWithClock(0.001, 2, c.now)
+
+	for i := 0; i < 10; i++ { // reserve then refund: nothing is spent
+		ok, _ := l.Allow("a")
+		assert.True(t, ok, "round %d", i)
+		l.Refund("a")
+	}
+	l.Allow("a")
+	l.Allow("a")
+	ok, _ := l.Allow("a")
+	assert.False(t, ok, "two kept reservations spend the burst")
+
+	l.Refund("a")
+	l.Refund("a")
+	l.Refund("a")
+	ok, _ = l.Allow("a")
+	assert.True(t, ok)
+	ok, _ = l.Allow("a")
+	assert.True(t, ok)
+	ok, _ = l.Allow("a")
+	assert.False(t, ok, "a refund never raises the bucket above its burst")
+
+	l.Refund("unseen")
+	assert.Equal(t, 1, l.size(), "refunding an untracked key does not add it")
+
+	var disabled *Limiter
+	disabled.Refund("a")
+}
+
+func TestLimiter_BoundedKeepsAtMostMaxKeys(t *testing.T) {
+	l := NewBounded(1, 1, 3)
+	for _, k := range []string{"a", "b", "c", "d", "e"} {
+		ok, _ := l.Allow(k)
+		assert.True(t, ok, "a new key starts with a full bucket: %s", k)
+		assert.LessOrEqual(t, l.size(), 3)
+	}
+	ok, _ := l.Allow("e")
+	assert.False(t, ok, "the newest key is tracked and counted")
+}

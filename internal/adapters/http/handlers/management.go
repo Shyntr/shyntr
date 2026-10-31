@@ -389,6 +389,7 @@ func (h *ManagementHandler) CreateClient(c *gin.Context) {
 		BackchannelLogoutURI:     req.BackchannelLogoutURI,
 		SubjectType:              req.SubjectType,
 		JSONWebKeys:              req.JWKS,
+		JwksURI:                  req.JwksURI,
 		ExchangeMaxTTL:           req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences: req.ExchangeAllowedAudiences,
 		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,

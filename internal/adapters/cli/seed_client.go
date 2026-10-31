@@ -108,10 +108,8 @@ func SeedClient(ctx context.Context, clients ClientStore, tenants TenantStore, r
 }
 
 // toDomainClient mirrors ManagementHandler.CreateClient's request mapping, including
-// the response modes it fixes, so a seeded client equals one created over the API.
-// One deliberate difference: jwks_uri is mapped. The create handler drops it (its
-// update handler maps it), which would make a jwks_uri-only WORKLOAD client
-// impossible to seed.
+// the response modes it fixes and jwks_uri, so a seeded client equals one created
+// over the API.
 func toDomainClient(req *payload.CreateOAuth2ClientRequest) *model.OAuth2Client {
 	return &model.OAuth2Client{
 		ID:                       req.ID,

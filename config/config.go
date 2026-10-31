@@ -36,6 +36,15 @@ type Config struct {
 	// client (tenant-scoped). RPS 0 disables the limiter.
 	TokenRateLimitRPS   float64 `mapstructure:"TOKEN_RATE_LIMIT_RPS"`
 	TokenRateLimitBurst int     `mapstructure:"TOKEN_RATE_LIMIT_BURST"`
+	// TokenAuthFailureRPS and TokenAuthFailureBurst bound failed shared-secret client
+	// authentication (HTTP Basic or client_secret in the body) on /oauth2/token per
+	// (tenant, claimed client id); 0 disables. Client assertions (private_key_jwt)
+	// are neither checked nor counted. Trade-off for secret clients: the key is the
+	// claimed id, checked before authentication, so an attacker who knows a
+	// confidential client's id can delay that client by up to burst/rps seconds per
+	// window. A per-IP or per-(IP, client) key is the follow-up (out of scope).
+	TokenAuthFailureRPS   float64 `mapstructure:"TOKEN_AUTH_FAILURE_RPS"`
+	TokenAuthFailureBurst int     `mapstructure:"TOKEN_AUTH_FAILURE_BURST"`
 	// JWKSCacheMaxAge is the Cache-Control max-age of the JWKS document.
 	JWKSCacheMaxAge time.Duration `mapstructure:"JWKS_CACHE_MAX_AGE"`
 
@@ -84,6 +93,8 @@ func LoadConfig() *Config {
 	viper.SetDefault("CLOCK_SKEW", "60s")
 	viper.SetDefault("TOKEN_RATE_LIMIT_RPS", 10)
 	viper.SetDefault("TOKEN_RATE_LIMIT_BURST", 20)
+	viper.SetDefault("TOKEN_AUTH_FAILURE_RPS", 1)
+	viper.SetDefault("TOKEN_AUTH_FAILURE_BURST", 10)
 	viper.SetDefault("JWKS_CACHE_MAX_AGE", "5m")
 
 	viper.SetDefault("DB_MAX_IDLE_CONNS", 20)
@@ -114,6 +125,8 @@ func LoadConfig() *Config {
 	mustBind("CLOCK_SKEW")
 	mustBind("TOKEN_RATE_LIMIT_RPS")
 	mustBind("TOKEN_RATE_LIMIT_BURST")
+	mustBind("TOKEN_AUTH_FAILURE_RPS")
+	mustBind("TOKEN_AUTH_FAILURE_BURST")
 	mustBind("JWKS_CACHE_MAX_AGE")
 	mustBind("DB_MAX_IDLE_CONNS")
 	mustBind("DB_MAX_OPEN_CONNS")
@@ -157,6 +170,12 @@ func (c *Config) ValidateRuntimeTuning() error {
 	}
 	if c.TokenRateLimitRPS > 0 && c.TokenRateLimitBurst < 1 {
 		return fmt.Errorf("TOKEN_RATE_LIMIT_BURST must be at least 1 when the limiter is enabled, got %d", c.TokenRateLimitBurst)
+	}
+	if c.TokenAuthFailureRPS < 0 {
+		return fmt.Errorf("TOKEN_AUTH_FAILURE_RPS must not be negative, got %v", c.TokenAuthFailureRPS)
+	}
+	if c.TokenAuthFailureRPS > 0 && c.TokenAuthFailureBurst < 1 {
+		return fmt.Errorf("TOKEN_AUTH_FAILURE_BURST must be at least 1 when the limiter is enabled, got %d", c.TokenAuthFailureBurst)
 	}
 	if c.JWKSCacheMaxAge < 0 || c.JWKSCacheMaxAge > 24*time.Hour {
 		return fmt.Errorf("JWKS_CACHE_MAX_AGE must be within [0, 24h], got %s", c.JWKSCacheMaxAge)

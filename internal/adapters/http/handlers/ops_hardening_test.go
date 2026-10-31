@@ -2,10 +2,15 @@ package handlers_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Shyntr/shyntr/internal/adapters/http/handlers"
@@ -15,6 +20,7 @@ import (
 	"github.com/Shyntr/shyntr/internal/application/usecase"
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	"github.com/gin-gonic/gin"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -130,4 +136,116 @@ func TestOIDCE2E_CoreFlow_TokenEndpointLimitsPerAuthenticatedClient(t *testing.T
 	var count int64
 	require.NoError(t, env.db.Model(&models.TokenExchangeAuditGORM{}).Where("reason = ?", string(model.ExchangeReasonRateLimited)).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
+}
+
+// S7b-2: failed client authentication is bounded per (tenant, claimed client id),
+// before fosite authenticates again. A successful authentication neither spends nor
+// resets the budget, and another client id is unaffected.
+func TestOIDCE2E_CoreFlow_TokenEndpointLimitsFailedClientAuthentication(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	createExchangeClient(t, env, "tenant-a", "exchange-a",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	createExchangeClient(t, env, "tenant-a", "exchange-b",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	env.oauth.TokenAuthFailureLimiter = ratelimit.NewBounded(0.001, 3, 100) // three failures, then effectively none
+
+	_, subjectToken, _ := mintTenantAToken(t, env)
+
+	// Successful authentications do not spend the failure budget.
+	for i := 0; i < 5; i++ {
+		rec, body := postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(subjectToken, exchangeAudienceA))
+		require.Equal(t, http.StatusOK, rec.Code, "success %d: %v", i, body)
+	}
+
+	for i := 0; i < 3; i++ {
+		rec, body := postExchangeWithBasic(t, env, "/t/tenant-a/oauth2/token", "exchange-a", "wrong-secret-0123456789", exchangeForm(subjectToken, exchangeAudienceA))
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "failure %d within the burst: %v", i, body)
+		assert.Equal(t, "invalid_client", body["error"])
+	}
+
+	before := exchangeAuditIDs(t, env)
+	rec, body := postExchangeWithBasic(t, env, "/t/tenant-a/oauth2/token", "exchange-a", "wrong-secret-0123456789", exchangeForm(subjectToken, exchangeAudienceA))
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "body: %v", body)
+	assert.Equal(t, "slow_down", body["error"])
+	retryAfter, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, retryAfter, 1)
+	row := requireOneNewExchangeAuditRow(t, env, before)
+	assert.Equal(t, string(model.ExchangeReasonRateLimited), row.Reason)
+	assert.Equal(t, "exchange-a", row.ClientID, "the claimed id, recorded for the operator")
+
+	// The claimed id is exhausted, so even the right secret waits: the check runs
+	// before authentication.
+	rec, body = postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(subjectToken, exchangeAudienceA))
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "body: %v", body)
+	assert.Nil(t, body["access_token"])
+
+	// Another client id keeps its own budget.
+	rec, body = postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-b", exchangeForm(subjectToken, exchangeAudienceA))
+	assert.Equal(t, http.StatusOK, rec.Code, "another client is unaffected: %v", body)
+}
+
+// Concurrent guesses for one client id cannot all pass the failure limit before any
+// failure is counted: the budget is reserved before authentication (Codex P1 on #75).
+func TestOIDCE2E_CoreFlow_TokenEndpointFailureLimitHoldsUnderConcurrency(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	createExchangeClient(t, env, "tenant-a", "exchange-a",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	env.oauth.TokenAuthFailureLimiter = ratelimit.NewBounded(0.001, 3, 100)
+
+	_, subjectToken, _ := mintTenantAToken(t, env)
+
+	const guesses = 20
+	codes := make(chan int, guesses)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < guesses; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/t/tenant-a/oauth2/token", strings.NewReader(exchangeForm(subjectToken, exchangeAudienceA).Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.SetBasicAuth("exchange-a", "wrong-secret-0123456789")
+			rec := httptest.NewRecorder()
+			env.router.ServeHTTP(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+
+	counts := map[int]int{}
+	for code := range codes {
+		counts[code]++
+	}
+	assert.Equal(t, 3, counts[http.StatusUnauthorized], "only the burst reaches authentication: %v", counts)
+	assert.Equal(t, guesses-3, counts[http.StatusTooManyRequests], "the rest are refused before authentication: %v", counts)
+}
+
+// Planner finding on #75: a client that authenticates with private_key_jwt has no
+// secret to guess, so the failure limit must not apply to it. Otherwise anyone who
+// names a WORKLOAD client could keep it in 429.
+func TestOIDCE2E_CoreFlow_FailureLimitNeverLocksOutAssertionClients(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	w := registerWorkloadClient(t, env)
+	env.oauth.TokenAuthFailureLimiter = ratelimit.NewBounded(0.001, 3, 100)
+
+	stranger, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	for i := 0; i < 10; i++ {
+		form := w.authForm(w.clientAssertion(t, jose.ES256, stranger))
+		form.Set("grant_type", "client_credentials")
+		rec, body := w.post(t, form)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "invalid assertion %d is refused, never limited: %v", i, body)
+		assert.Equal(t, "invalid_client", body["error"])
+	}
+
+	form := w.authForm(w.clientAssertion(t, jose.ES256, w.key))
+	form.Set("grant_type", "client_credentials")
+	form.Set("scope", "payments:write")
+	rec, body := w.post(t, form)
+	require.Equal(t, http.StatusOK, rec.Code, "the valid assertion right after them succeeds: %v", body)
+	assert.NotEmpty(t, body["access_token"])
 }

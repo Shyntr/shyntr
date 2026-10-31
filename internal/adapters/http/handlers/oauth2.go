@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/Shyntr/shyntr/internal/adapters/http/ratelimit"
 	"math"
@@ -47,7 +48,17 @@ type OAuth2Handler struct {
 	// TokenLimiter bounds /oauth2/token per (tenant, authenticated client) (S7b).
 	// Disabled when TOKEN_RATE_LIMIT_RPS is 0.
 	TokenLimiter *ratelimit.Limiter
+	// TokenAuthFailureLimiter bounds failed shared-secret client authentication on
+	// /oauth2/token per (tenant, claimed client id) (S7b-2). A token is reserved
+	// before fosite authenticates and refunded unless fosite returns invalid_client,
+	// so only failures spend it. Client assertions are exempt. Disabled when
+	// TOKEN_AUTH_FAILURE_RPS is 0.
+	TokenAuthFailureLimiter *ratelimit.Limiter
 }
+
+// authFailureLimiterMaxKeys bounds the failure limiter's table: its keys are client
+// ids an unauthenticated caller chooses.
+const authFailureLimiterMaxKeys = 100_000
 
 func NewOAuth2Handler(p *utils2.Provider, km utils2.KeyManager, cfg *config.Config, OAuth2ClientUse usecase.OAuth2ClientUseCase,
 	AuthReq usecase.AuthUseCase, OAuth2SessionUse usecase.OAuth2SessionUseCase, OIDCConnUse usecase.OIDCConnectionUseCase,
@@ -56,6 +67,7 @@ func NewOAuth2Handler(p *utils2.Provider, km utils2.KeyManager, cfg *config.Conf
 		OAuth2SessionUse: OAuth2SessionUse, TenantUse: TenantUse, OIDCConnUse: OIDCConnUse, ScopeUse: ScopeUse, JWKSCache: jwksCache}
 	if cfg != nil {
 		h.TokenLimiter = ratelimit.New(cfg.TokenRateLimitRPS, cfg.TokenRateLimitBurst)
+		h.TokenAuthFailureLimiter = ratelimit.NewBounded(cfg.TokenAuthFailureRPS, cfg.TokenAuthFailureBurst, authFailureLimiterMaxKeys)
 	}
 	return h
 }
@@ -463,11 +475,36 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	fositeEngine := h.Provider.GetFosite(tenantID)
 	ctx := context.WithValue(c.Request.Context(), consts.ContextKeyTenantID, tenantID)
 	ctx = context.WithValue(ctx, consts.ContextKeyTenantRoute, c.Param(consts.ContextKeyTenantID) != "")
+	// Failed-authentication limit (S7b-2). It applies only to requests that
+	// authenticate with a shared secret (HTTP Basic or client_secret in the body):
+	// there is a secret to guess, and the limit trades a bounded delay for the named
+	// client against unbounded guessing. A client assertion (private_key_jwt) has
+	// nothing to guess, so it is neither checked nor counted and cannot be locked out
+	// this way. The key is the claimed client id, never trusted, only counted. A
+	// token is reserved atomically before fosite authenticates, so concurrent guesses
+	// cannot all pass before any failure is counted, and it is refunded below unless
+	// the outcome is invalid_client.
+	failureKey := ""
+	if claimed, ok := sharedSecretClientID(c.Request); ok && h.TokenAuthFailureLimiter.Enabled() {
+		failureKey = tenantID + "\x00" + claimed
+		if reserved, wait := h.TokenAuthFailureLimiter.Allow(failureKey); !reserved {
+			logger.FromGin(c).Warn("Token endpoint failed-authentication limit exceeded", zap.String(consts.ContextKeyTenantID, tenantID))
+			if exchange := newExchangeAttempt(c.Request, tenantID); exchange != nil {
+				h.recordExchange(ctx, exchange.refused(nil, &model.ExchangeRefusal{Reason: model.ExchangeReasonRateLimited}, false))
+			}
+			writeSlowDown(c, wait, "Too many failed client authentications for this client; retry after the indicated delay.")
+			return
+		}
+	}
+
 	emptySession := model.NewJWTSession("", "")
 	ar, err := fositeEngine.NewAccessRequest(ctx, c.Request, emptySession)
 	// The form is parsed by fosite; only RFC 8693 requests get an exchange-audit row,
 	// exactly one per attempt, written once the outcome is known.
 	exchange := newExchangeAttempt(c.Request, tenantID)
+	if failureKey != "" && (err == nil || !errors.Is(err, fosite.ErrInvalidClient)) {
+		h.TokenAuthFailureLimiter.Refund(failureKey)
+	}
 	if err != nil {
 		logger.LogFositeError(c, err, "Failed to create access request in TokenEndpoint")
 		if exchange != nil {
@@ -505,12 +542,7 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 		if exchange != nil {
 			h.recordExchange(ctx, exchange.refused(ar, &model.ExchangeRefusal{Reason: model.ExchangeReasonRateLimited}, false))
 		}
-		retryAfter := int(math.Ceil(wait.Seconds()))
-		if retryAfter < 1 {
-			retryAfter = 1
-		}
-		c.Header("Retry-After", strconv.Itoa(retryAfter))
-		payload.WriteOAuth2Error(c, http.StatusTooManyRequests, "slow_down", "Too many token requests for this client; retry after the indicated delay.", nil)
+		writeSlowDown(c, wait, "Too many token requests for this client; retry after the indicated delay.")
 		return
 	}
 
@@ -529,6 +561,51 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	h.OAuth2SessionUse.RecordTokenIssuance(ctx, ar.GetID(), tenantID, ar.GetClient().GetID(), c.ClientIP(), c.Request.UserAgent(), ar.GetGrantedScopes())
 	fositeEngine.WriteAccessResponse(ctx, c.Writer, ar, response)
 }
+
+// writeSlowDown answers 429 slow_down with a Retry-After of at least one second.
+func writeSlowDown(c *gin.Context, wait time.Duration, description string) {
+	retryAfter := int(math.Ceil(wait.Seconds()))
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	c.Header("Retry-After", strconv.Itoa(retryAfter))
+	payload.WriteOAuth2Error(c, http.StatusTooManyRequests, "slow_down", description, nil)
+}
+
+// sharedSecretClientID returns the client id a token request claims when it
+// authenticates with a shared secret, in the order fosite reads it: the
+// URL-decoded HTTP Basic username (RFC 6749 §2.3.1), else client_id when the body
+// carries client_secret. A request with client_assertion_type authenticates by
+// assertion (fosite does not read a secret then) and is reported as not using a
+// shared secret, as is a request with no credential. The id only keys the
+// failed-authentication limit and is never trusted. The form is parsed with
+// fosite's own limit.
+func sharedSecretClientID(r *http.Request) (string, bool) {
+	if err := r.ParseMultipartForm(1 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		return "", false
+	}
+	if r.PostForm.Get("client_assertion_type") != "" {
+		return "", false
+	}
+	id := ""
+	if user, _, ok := r.BasicAuth(); ok {
+		if decoded, err := url.QueryUnescape(user); err == nil {
+			user = decoded
+		}
+		id = user
+	} else if r.PostForm.Get("client_secret") != "" {
+		id = r.PostForm.Get("client_id")
+	} else {
+		return "", false
+	}
+	if len(id) > maxClaimedClientID {
+		id = id[:maxClaimedClientID]
+	}
+	return id, true
+}
+
+// maxClaimedClientID bounds a limiter key built from client input.
+const maxClaimedClientID = 255
 
 // Logout godoc
 // @Summary OpenID Connect RP-Initiated Logout
