@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Shyntr/shyntr/internal/adapters/persistence/models"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,4 +160,34 @@ func TestOIDCE2E_CoreFlow_ClientCredentials_IntrospectionReportsGrantedScope(t *
 	assert.Equal(t, "cc-backend", info["sub"])
 	granted, _ := info["scope"].(string)
 	assert.ElementsMatch(t, []string{"openid", "profile"}, strings.Fields(granted))
+}
+
+// Codex P1 on #76: a client_credentials token represents no end-user, so UserInfo
+// refuses it. Its JWT sub is the client id; without the refusal, a client whose id
+// equals an authenticated user's subject in the tenant would read that user's
+// claims through the (tenant, subject) login lookup.
+func TestOIDCE2E_CoreFlow_ClientCredentials_UserInfoRefusesMachineToken(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	createExchangeClient(t, env, "tenant-a", "cc-backend",
+		[]string{"client_credentials"}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+
+	// An authenticated end-user login in the same tenant whose subject collides with
+	// the client id.
+	victim, err := json.Marshal(map[string]interface{}{"sub": "cc-backend", "name": "Victim User", "email": "victim@example.test"})
+	require.NoError(t, err)
+	require.NoError(t, env.db.Create(&models.LoginRequestGORM{
+		ID: "login-collision", TenantID: "tenant-a", ClientID: "oidc-client-a", Subject: "cc-backend",
+		Authenticated: true, Active: true, Context: victim,
+	}).Error)
+
+	rec, body := postClientCredentials(t, env, "cc-backend", "openid profile")
+	require.Equal(t, http.StatusOK, rec.Code, "body: %v", body)
+
+	resp := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/userinfo", nil, map[string]string{
+		"Authorization": "Bearer " + body["access_token"].(string),
+	})
+	assert.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "invalid_token")
+	assert.NotContains(t, resp.Body.String(), "Victim User")
+	assert.NotContains(t, resp.Body.String(), "victim@example.test")
 }
