@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Shyntr/shyntr/internal/adapters/iam/tokenexchange"
 	"github.com/Shyntr/shyntr/internal/domain/model"
@@ -137,11 +138,20 @@ func knownSubjectTokenType(v string) string {
 	}
 }
 
+// bounded makes a value safe to store: invalid UTF-8 is replaced, NUL bytes are
+// dropped (PostgreSQL text rejects both, which would lose the whole audit row), and
+// the result is cut to at most maxAuditField bytes on a rune boundary.
 func bounded(v string) string {
-	if len(v) > maxAuditField {
-		return v[:maxAuditField]
+	v = strings.ToValidUTF8(v, "\uFFFD")
+	v = strings.ReplaceAll(v, "\x00", "")
+	if len(v) <= maxAuditField {
+		return v
 	}
-	return v
+	cut := maxAuditField
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return v[:cut]
 }
 
 // recordExchange is a nil-safe helper for the Token handler.

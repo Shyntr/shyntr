@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Shyntr/shyntr/internal/adapters/iam/tokenexchange"
 	"github.com/Shyntr/shyntr/internal/domain/model"
@@ -114,4 +115,25 @@ func TestExchangeAttempt_IssuedAndInputHygiene(t *testing.T) {
 	require.NotNil(t, row.IssuedExp)
 	assert.True(t, exp.Equal(*row.IssuedExp))
 	assert.Equal(t, "https://api.example.test", row.Audience)
+}
+
+// TestBounded_KeepsAuditValuesStorable is the regression test for byte-slicing a
+// multibyte rune at the limit: PostgreSQL rejects invalid UTF-8 (and NUL) in text
+// columns, so one such value would silently drop the whole audit row.
+func TestBounded_KeepsAuditValuesStorable(t *testing.T) {
+	split := strings.Repeat("a", maxAuditField-1) + "é" // é straddles the limit
+	for name, in := range map[string]string{
+		"rune across the limit": split,
+		"invalid byte":          "client\xff",
+		"nul byte":              "client\x00id",
+		"long multibyte":        strings.Repeat("ş", 300),
+	} {
+		out := bounded(in)
+		assert.True(t, utf8.ValidString(out), "%s: result must be valid UTF-8", name)
+		assert.NotContains(t, out, "\x00", "%s: no NUL", name)
+		assert.LessOrEqual(t, len(out), maxAuditField, "%s: bounded in bytes", name)
+	}
+	assert.Equal(t, strings.Repeat("a", maxAuditField-1), bounded(split), "cut before the rune, not inside it")
+	assert.Equal(t, "clientid", bounded("client\x00id"))
+	assert.Equal(t, "alice", bounded("alice"), "ordinary values are unchanged")
 }
