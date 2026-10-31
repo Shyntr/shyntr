@@ -89,23 +89,25 @@ func (r *oauth2ClientRepository) Update(ctx context.Context, client *model.OAuth
 	// secret, redirect URIs and response types, and "public" must be able to become
 	// false. The first statement carries the ordinary columns and the existence check;
 	// the second writes the kind-sensitive columns explicitly, zero values included.
-	result := r.db.WithContext(ctx).Model(&models.OAuth2ClientGORM{}).
-		Where("tenant_id = ? AND id = ?", client.TenantID, client.ID).
-		Updates(dbModel)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return errors.New("oauth2 client not found")
-	}
-	result = r.db.WithContext(ctx).Model(&models.OAuth2ClientGORM{}).
-		Where("tenant_id = ? AND id = ?", client.TenantID, client.ID).
-		Select("Secret", "RedirectURIs", "ResponseTypes", "Public", "ClientKind", "EnforcePKCE").
-		Updates(dbModel)
-	if result.Error != nil {
-		return result.Error
-	}
-	return nil
+	//
+	// Both run in one transaction. The first UPDATE locks the row until commit, so a
+	// concurrent update of the same client cannot interleave between the two
+	// statements and leave a combination of two requests that neither validated.
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&models.OAuth2ClientGORM{}).
+			Where("tenant_id = ? AND id = ?", client.TenantID, client.ID).
+			Updates(dbModel)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return errors.New("oauth2 client not found")
+		}
+		return tx.Model(&models.OAuth2ClientGORM{}).
+			Where("tenant_id = ? AND id = ?", client.TenantID, client.ID).
+			Select("Secret", "RedirectURIs", "ResponseTypes", "Public", "ClientKind", "EnforcePKCE").
+			Updates(dbModel).Error
+	})
 }
 
 func (r *oauth2ClientRepository) Delete(ctx context.Context, tenantID, id string) error {
