@@ -98,32 +98,35 @@ func TestLimiter_ConcurrentUseNeverExceedsBurst(t *testing.T) {
 	assert.Equal(t, 10, allowed)
 }
 
-func TestLimiter_ExhaustedPeeksWithoutTakingATokenOrAddingAKey(t *testing.T) {
+func TestLimiter_RefundReturnsAReservedToken(t *testing.T) {
 	c := &clock{t: time.Unix(1_700_000_000, 0)}
-	l := newWithClock(1, 2, c.now)
+	l := newWithClock(0.001, 2, c.now)
 
-	exhausted, _ := l.Exhausted("unseen")
-	assert.False(t, exhausted)
-	assert.Equal(t, 0, l.size(), "a peek must not track a key")
-
+	for i := 0; i < 10; i++ { // reserve then refund: nothing is spent
+		ok, _ := l.Allow("a")
+		assert.True(t, ok, "round %d", i)
+		l.Refund("a")
+	}
 	l.Allow("a")
-	exhausted, _ = l.Exhausted("a")
-	assert.False(t, exhausted, "one token left")
-	exhausted, _ = l.Exhausted("a")
-	assert.False(t, exhausted, "peeking does not spend it")
-
 	l.Allow("a")
-	exhausted, wait := l.Exhausted("a")
-	assert.True(t, exhausted)
-	assert.Equal(t, time.Second, wait)
+	ok, _ := l.Allow("a")
+	assert.False(t, ok, "two kept reservations spend the burst")
 
-	c.advance(time.Second)
-	exhausted, _ = l.Exhausted("a")
-	assert.False(t, exhausted, "refilled")
+	l.Refund("a")
+	l.Refund("a")
+	l.Refund("a")
+	ok, _ = l.Allow("a")
+	assert.True(t, ok)
+	ok, _ = l.Allow("a")
+	assert.True(t, ok)
+	ok, _ = l.Allow("a")
+	assert.False(t, ok, "a refund never raises the bucket above its burst")
+
+	l.Refund("unseen")
+	assert.Equal(t, 1, l.size(), "refunding an untracked key does not add it")
 
 	var disabled *Limiter
-	exhausted, _ = disabled.Exhausted("a")
-	assert.False(t, exhausted)
+	disabled.Refund("a")
 }
 
 func TestLimiter_BoundedKeepsAtMostMaxKeys(t *testing.T) {

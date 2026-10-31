@@ -91,11 +91,12 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return false, l.wait(b)
 }
 
-// Exhausted reports, without taking a token, whether key has none left, and how
-// long until it will. An untracked key is never exhausted and is not added.
-func (l *Limiter) Exhausted(key string) (bool, time.Duration) {
+// Refund returns one token taken by Allow, up to the burst. It is for callers that
+// reserve a token before an outcome is known and keep it only for some outcomes.
+// An untracked key (evicted meanwhile) is left untracked.
+func (l *Limiter) Refund(key string) {
 	if !l.Enabled() {
-		return false, 0
+		return
 	}
 	now := l.now()
 
@@ -104,13 +105,10 @@ func (l *Limiter) Exhausted(key string) (bool, time.Duration) {
 
 	b, ok := l.buckets[key]
 	if !ok {
-		return false, 0
+		return
 	}
 	l.refill(b, now)
-	if b.tokens >= 1 {
-		return false, 0
-	}
-	return true, l.wait(b)
+	b.tokens = math.Min(l.burst, b.tokens+1)
 }
 
 func (l *Limiter) sweep(now time.Time) {

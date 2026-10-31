@@ -49,8 +49,9 @@ type OAuth2Handler struct {
 	// Disabled when TOKEN_RATE_LIMIT_RPS is 0.
 	TokenLimiter *ratelimit.Limiter
 	// TokenAuthFailureLimiter bounds failed client authentication on /oauth2/token
-	// per (tenant, claimed client id) (S7b-2). Only invalid_client spends it; it is
-	// checked before fosite authenticates. Disabled when TOKEN_AUTH_FAILURE_RPS is 0.
+	// per (tenant, claimed client id) (S7b-2). A token is reserved before fosite
+	// authenticates and refunded unless fosite returns invalid_client, so only
+	// failures spend it. Disabled when TOKEN_AUTH_FAILURE_RPS is 0.
 	TokenAuthFailureLimiter *ratelimit.Limiter
 }
 
@@ -473,13 +474,16 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	fositeEngine := h.Provider.GetFosite(tenantID)
 	ctx := context.WithValue(c.Request.Context(), consts.ContextKeyTenantID, tenantID)
 	ctx = context.WithValue(ctx, consts.ContextKeyTenantRoute, c.Param(consts.ContextKeyTenantID) != "")
-	// Failed-authentication limit (S7b-2), checked before fosite authenticates the
-	// client again. The key is the client id the request claims; it is never trusted,
-	// only counted, and only invalid_client spends it below.
+	// Failed-authentication limit (S7b-2). The key is the client id the request
+	// claims; it is never trusted, only counted. A token is reserved atomically
+	// before fosite authenticates, so concurrent guesses cannot all pass a check
+	// before any failure is counted; it is refunded below unless the outcome is
+	// invalid_client. Concurrent authentications in flight for one claimed id are
+	// therefore bounded by its remaining failure budget.
 	failureKey := ""
 	if h.TokenAuthFailureLimiter.Enabled() {
 		failureKey = tenantID + "\x00" + claimedTokenClientID(c.Request)
-		if exhausted, wait := h.TokenAuthFailureLimiter.Exhausted(failureKey); exhausted {
+		if reserved, wait := h.TokenAuthFailureLimiter.Allow(failureKey); !reserved {
 			logger.FromGin(c).Warn("Token endpoint failed-authentication limit exceeded", zap.String(consts.ContextKeyTenantID, tenantID))
 			if exchange := newExchangeAttempt(c.Request, tenantID); exchange != nil {
 				h.recordExchange(ctx, exchange.refused(nil, &model.ExchangeRefusal{Reason: model.ExchangeReasonRateLimited}, false))
@@ -494,10 +498,10 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	// The form is parsed by fosite; only RFC 8693 requests get an exchange-audit row,
 	// exactly one per attempt, written once the outcome is known.
 	exchange := newExchangeAttempt(c.Request, tenantID)
+	if failureKey != "" && (err == nil || !errors.Is(err, fosite.ErrInvalidClient)) {
+		h.TokenAuthFailureLimiter.Refund(failureKey)
+	}
 	if err != nil {
-		if failureKey != "" && errors.Is(err, fosite.ErrInvalidClient) {
-			h.TokenAuthFailureLimiter.Allow(failureKey)
-		}
 		logger.LogFositeError(c, err, "Failed to create access request in TokenEndpoint")
 		if exchange != nil {
 			h.recordExchange(ctx, exchange.refused(ar, err, false))
