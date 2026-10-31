@@ -1246,7 +1246,7 @@ func runServer() {
 	managementUseCase := usecase.NewManagementUseCase(cfg, requestRepository, connectionRepository, samlConnectionRepository, ldapConnectionRepository, passwordLoginRepository)
 	brandingRepository := repository.NewBrandingRepository(db)
 	brandingUseCase := usecase.NewBrandingUseCase(brandingRepository)
-	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger)
+	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger, repository.NewTokenExchangeAuditRepository(db))
 	webhookUseCase := usecase.NewWebhookUseCase(webhookRepository, eventRepository, auditLogger, outboundGuard)
 	builderUseCase := usecase.NewSamlBuilderUseCase(samlClientRepository, samlConnectionRepository, replayRepository, keyMgr, cfg, federationStateProvider)
 	healthUseCase := usecase.NewHealthUseCase(healthRepository, keyMgr)

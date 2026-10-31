@@ -111,8 +111,11 @@ func (r *blacklistedJTIRepository) Save(ctx context.Context, jti *model.Blacklis
 	return r.db.WithContext(ctx).Create(dbModel).Error
 }
 
-func (r *blacklistedJTIRepository) Exists(ctx context.Context, jti string) (bool, error) {
+func (r *blacklistedJTIRepository) Exists(ctx context.Context, tenantID, clientID, jti string) (bool, error) {
 	var count int64
-	err := r.db.WithContext(ctx).Model(&models.BlacklistedJTIGORM{}).Where("jti = ?", jti).Count(&count).Error
+	err := r.db.WithContext(ctx).Model(&models.BlacklistedJTIGORM{}).
+		Where("jti = ?", jti).
+		Where("(tenant_id = ? AND client_id = ?) OR (tenant_id = '' AND client_id = '')", tenantID, clientID).
+		Count(&count).Error
 	return count > 0, err
 }

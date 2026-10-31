@@ -23,6 +23,10 @@ type CryptoKeyRepository interface {
 }
 
 type BlacklistedJTIRepository interface {
+	// Save records a jti in its (tenant, client) scope. A second Save of the same
+	// scoped jti fails (unique key), so a concurrent replay cannot both succeed.
 	Save(ctx context.Context, jti *model.BlacklistedJTI) error
-	Exists(ctx context.Context, jti string) (bool, error)
+	// Exists reports whether jti was seen in the (tenantID, clientID) scope, or as a
+	// legacy unscoped row (fail-closed).
+	Exists(ctx context.Context, tenantID, clientID, jti string) (bool, error)
 }

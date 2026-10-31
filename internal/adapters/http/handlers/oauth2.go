@@ -453,8 +453,14 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	ctx = context.WithValue(ctx, consts.ContextKeyTenantRoute, c.Param(consts.ContextKeyTenantID) != "")
 	emptySession := model.NewJWTSession("", "")
 	ar, err := fositeEngine.NewAccessRequest(ctx, c.Request, emptySession)
+	// The form is parsed by fosite; only RFC 8693 requests get an exchange-audit row,
+	// exactly one per attempt, written once the outcome is known.
+	exchange := newExchangeAttempt(c.Request, tenantID)
 	if err != nil {
 		logger.LogFositeError(c, err, "Failed to create access request in TokenEndpoint")
+		if exchange != nil {
+			h.recordExchange(ctx, exchange.refused(ar, err, false))
+		}
 		fositeEngine.WriteAccessError(ctx, c.Writer, ar, err)
 		return
 	}
@@ -462,12 +468,18 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	dbClient, dbClientErr := h.OAuth2ClientUse.GetClient(ctx, tenantID, ar.GetClient().GetID())
 	if dbClientErr != nil {
 		logger.FromGin(c).Warn("Client not found", zap.String("client_id", ar.GetClient().GetID()), zap.String(consts.ContextKeyTenantID, tenantID))
+		if exchange != nil {
+			h.recordExchange(ctx, exchange.refused(ar, fosite.ErrInvalidClient, true))
+		}
 		fositeEngine.WriteAccessError(ctx, c.Writer, ar, fosite.ErrInvalidClient)
 		return
 	}
 
 	if dbClient.TenantID != tenantID {
 		logger.FromGin(c).Warn("Tenant mismatch detected", zap.String("client_id", ar.GetClient().GetID()), zap.String(consts.ContextKeyTenantID, tenantID))
+		if exchange != nil {
+			h.recordExchange(ctx, exchange.refused(ar, fosite.ErrInvalidClient, true))
+		}
 		fositeEngine.WriteAccessError(ctx, c.Writer, ar, fosite.ErrInvalidClient)
 		return
 	}
@@ -475,8 +487,14 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	response, err := fositeEngine.NewAccessResponse(ctx, ar)
 	if err != nil {
 		logger.LogFositeError(c, err, "Failed to create access response in TokenEndpoint")
+		if exchange != nil {
+			h.recordExchange(ctx, exchange.refused(ar, err, false))
+		}
 		fositeEngine.WriteAccessError(ctx, c.Writer, ar, err)
 		return
+	}
+	if exchange != nil {
+		h.recordExchange(ctx, exchange.issued(ar))
 	}
 	h.OAuth2SessionUse.RecordTokenIssuance(ctx, ar.GetID(), tenantID, ar.GetClient().GetID(), c.ClientIP(), c.Request.UserAgent(), ar.GetGrantedScopes())
 	fositeEngine.WriteAccessResponse(ctx, c.Writer, ar, response)

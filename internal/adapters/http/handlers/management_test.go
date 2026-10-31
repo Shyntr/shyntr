@@ -90,7 +90,7 @@ func setupManagementAPI(t *testing.T) (*gin.Engine, *gorm.DB) {
 	clientUseCase := usecase.NewSAMLClientUseCase(samlClientRepository, tenantRepository, auditLogger, outboundGuard)
 	connectionUseCase := usecase.NewOIDCConnectionUseCase(connectionRepository, auditLogger, nil, outboundGuard)
 	samlConnectionUseCase := usecase.NewSAMLConnectionUseCase(samlConnectionRepository, auditLogger, nil, outboundGuard)
-	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger)
+	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger, repository.NewTokenExchangeAuditRepository(db))
 	// These tests only cover tenant/client routes, so LDAPConnUse and BrandingUse are intentionally nil.
 	handler := handlers.NewManagementHandler(fositeConfig, auth2ClientUseCase, clientUseCase, samlConnectionUseCase, authUseCase, sessionUseCase, connectionUseCase, nil, tenantUseCase, auditUseCase, healthUseCase, outboundGuard, nil)
 

@@ -100,7 +100,7 @@ func setupManagementLDAPAPI(t *testing.T) (*gin.Engine, *gorm.DB) {
 	clientUseCase := usecase.NewSAMLClientUseCase(samlClientRepository, tenantRepository, auditLogger, outboundGuard)
 	connectionUseCase := usecase.NewOIDCConnectionUseCase(connectionRepository, auditLogger, nil, outboundGuard)
 	samlConnectionUseCase := usecase.NewSAMLConnectionUseCase(samlConnectionRepository, auditLogger, nil, outboundGuard)
-	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger)
+	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger, repository.NewTokenExchangeAuditRepository(db))
 	scopeUseCase := usecase.NewScopeUseCase(scopeRepository, auditLogger)
 	ldapUseCase := usecase.NewLDAPConnectionUseCase(ldapRepository, &mgmtLDAPDialerStub{}, auditLogger, scopeUseCase, outboundGuard)
 

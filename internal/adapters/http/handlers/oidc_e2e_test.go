@@ -172,7 +172,7 @@ func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 	authUseCase := usecase.NewAuthUseCase(requestRepo, auditLogger)
 	tenantUseCase := usecase.NewTenantUseCase(tenantRepo, auditLogger, scopeRepo)
 	clientUseCase := usecase.NewOAuth2ClientUseCase(clientRepo, connRepo, tenantRepo, auditLogger, fositeSecretHasher, keyMgr, outboundGuard, cfg)
-	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepo, auditLogger)
+	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepo, auditLogger, repository.NewTokenExchangeAuditRepository(db))
 	connUseCase := usecase.NewOIDCConnectionUseCase(connRepo, auditLogger, scopeUseCase, outboundGuard)
 	samlClientUseCase := usecase.NewSAMLClientUseCase(repository.NewSAMLClientRepository(db), tenantRepo, auditLogger, outboundGuard)
 	samlConnUseCase := usecase.NewSAMLConnectionUseCase(samlConnRepo, auditLogger, scopeUseCase, outboundGuard)
