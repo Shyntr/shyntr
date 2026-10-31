@@ -179,3 +179,33 @@ func TestManagementAPI_Security(t *testing.T) {
 		assert.Contains(t, w.Body.String(), `"code":"resource_not_found"`)
 	})
 }
+
+// #72 finding 5: the create handler must map jwks_uri, as the update handler does.
+// A WORKLOAD client registered with jwks_uri alone was refused, because the dropped
+// field left it with neither jwks nor jwks_uri.
+func TestManagementAPI_CreateClientMapsJwksURI(t *testing.T) {
+	r, db := setupManagementAPI(t)
+	defer db.Exec("DELETE FROM o_auth2_clients")
+	defer db.Exec("DELETE FROM tenants")
+
+	body := []byte(`{
+		"client_id": "workload-jwks-uri",
+		"tenant_id": "tenant-a",
+		"name": "Workload with jwks_uri",
+		"client_kind": "WORKLOAD",
+		"grant_types": ["client_credentials"],
+		"token_endpoint_auth_method": "private_key_jwt",
+		"jwks_uri": "https://workload.example.com/.well-known/jwks.json"
+	}`)
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodPost, "/admin/management/clients", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	var stored models.OAuth2ClientGORM
+	if assert.NoError(t, db.First(&stored, "tenant_id = ? AND id = ?", "tenant-a", "workload-jwks-uri").Error) {
+		assert.Equal(t, "https://workload.example.com/.well-known/jwks.json", stored.JwksURI)
+		assert.Equal(t, string(model.ClientKindWorkload), stored.ClientKind)
+	}
+}
