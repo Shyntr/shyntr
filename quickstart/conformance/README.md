@@ -63,6 +63,10 @@ The suite asserts the following:
   - the global token route (400 `unsupported_grant_type`);
   - an RS256 client assertion against the ES256 key (401 `invalid_client`).
 - **Introspection** of the issued token by the same client returns `active: true`.
+- **`client_credentials`** for the same client returns an `at+jwt` (RFC 9068 §2.2)
+  that verifies against its JWKS entry, with `iss` equal to the tenant issuer from
+  discovery, `client_id` and `sub` equal to the client, `scp` `[openid, profile]`,
+  and `jti`, `iat`, `exp`.
 
 `DEFAULT_TENANT_ID` is `conformance`, so the global `/oauth2/token` route
 resolves to the seeded tenant and the suite can prove the exchange is refused

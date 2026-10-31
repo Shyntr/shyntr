@@ -546,6 +546,10 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 		return
 	}
 
+	if ar.GetGrantTypes().ExactOne("client_credentials") {
+		applyClientCredentialsClaims(ar, h.getIssuer(c))
+	}
+
 	response, err := fositeEngine.NewAccessResponse(ctx, ar)
 	if err != nil {
 		logger.LogFositeError(c, err, "Failed to create access response in TokenEndpoint")
@@ -606,6 +610,41 @@ func sharedSecretClientID(r *http.Request) (string, bool) {
 
 // maxClaimedClientID bounds a limiter key built from client input.
 const maxClaimedClientID = 255
+
+// applyClientCredentialsClaims gives a client_credentials JWT access token the
+// RFC 9068 §2.2 shape the authorization-code and exchange paths already have (S7c).
+// fosite v0.47's client_credentials handler checks the requested scopes against the
+// client's and sets the expiry on the session the token endpoint created, but it
+// grants no scope and sets no identity: without this the token has no iss (no
+// AccessTokenIssuer is configured), no sub, no client_id and an empty scp. The
+// client acts on its own behalf, so sub is its client id. The requested scopes that
+// passed fosite's check are granted as requested: never wider than the client's,
+// and none when none is requested. fosite adds jti, iat and exp, writes the granted
+// scopes as scp, and the header carries typ at+jwt.
+func applyClientCredentialsClaims(ar fosite.AccessRequester, issuer string) {
+	for _, scope := range ar.GetRequestedScopes() {
+		ar.GrantScope(scope)
+	}
+	session, ok := ar.GetSession().(*model.JWTSession)
+	if !ok {
+		return
+	}
+	claims, ok := session.GetJWTClaims().(*fositejwt.JWTClaims)
+	if !ok {
+		return
+	}
+	clientID := ar.GetClient().GetID()
+	claims.Issuer = issuer
+	claims.Subject = clientID
+	if claims.Extra == nil {
+		claims.Extra = make(map[string]interface{})
+	}
+	claims.Extra["client_id"] = clientID
+	session.Subject = clientID
+	// The subject is a client, not an end-user: mark the session so UserInfo never
+	// resolves it to a login (a client id may equal a user's subject in the tenant).
+	session.ClientCredentials = true
+}
 
 // Logout godoc
 // @Summary OpenID Connect RP-Initiated Logout
@@ -820,6 +859,12 @@ func (h *OAuth2Handler) UserInfo(c *gin.Context) {
 	sess, ok := accessRequest.GetSession().(*model.JWTSession)
 	if !ok {
 		payload.WriteOAuth2Error(c, http.StatusBadRequest, "invalid_request", "The token session could not be processed for the UserInfo response.", nil)
+		return
+	}
+	// A client_credentials token represents no end-user (OIDC Core §5.3): its
+	// subject is the client itself and must never be resolved to a user's login.
+	if sess.ClientCredentials {
+		payload.WriteOAuth2Error(c, http.StatusUnauthorized, "invalid_token", "The access token was issued to a client for itself and represents no end-user.", nil)
 		return
 	}
 

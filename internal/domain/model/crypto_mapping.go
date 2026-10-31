@@ -60,6 +60,10 @@ type JWTSession struct {
 	JWTClaims     *jwt.JWTClaims `json:"jwt_claims"`
 	JWTHeader     *jwt.Headers   `json:"jwt_header"`
 	TokenFamilyID string         `json:"token_family_id"`
+	// ClientCredentials marks a session issued by the client_credentials grant: the
+	// client acts on its own behalf and the session represents no end-user, even
+	// though its subject is the client id. UserInfo refuses such sessions.
+	ClientCredentials bool `json:"client_credentials,omitempty"`
 }
 
 var _ fosite.Session = (*JWTSession)(nil)
@@ -97,9 +101,10 @@ func (s *JWTSession) Clone() fosite.Session {
 	}
 
 	cloned := &JWTSession{
-		JWTClaims:     &jwt.JWTClaims{Extra: make(map[string]interface{})},
-		JWTHeader:     &jwt.Headers{Extra: make(map[string]interface{})},
-		TokenFamilyID: s.TokenFamilyID,
+		JWTClaims:         &jwt.JWTClaims{Extra: make(map[string]interface{})},
+		JWTHeader:         &jwt.Headers{Extra: make(map[string]interface{})},
+		TokenFamilyID:     s.TokenFamilyID,
+		ClientCredentials: s.ClientCredentials,
 	}
 
 	if s.DefaultSession != nil {
