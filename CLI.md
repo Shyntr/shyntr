@@ -106,17 +106,20 @@ Registers a new OIDC client.
 | `--tenant-id` | No       | `default` | The ID of the tenant this client belongs to. |
 | `--client-id` | No      | *Auto-generated UUID* | The unique Client ID. |
 | `--name` | No      | `New Client <id>` | The descriptive name of the application. |
-| `--secret` | No       | *Auto-generated 32-byte hex* | The Client Secret (ignored if `--public` is true). |
+| `--secret` | For confidential clients, unless `--print-secret` | - | The Client Secret, stored hashed and never echoed. Refused together with `--public`. |
+| `--print-secret` | No | `false` | Generate a 32-byte hex secret and print it **once** to stdout as `client_secret=<value>`. It is never written to the log. |
 | `--auth-method` | No       | `client_secret_basic` for confidential clients, `none` for public clients | The token endpoint authentication method. |
 | `--redirect-uris` | No      | `http://localhost:8080/callback` | Comma-separated list of allowed callback URLs. |
 | `--post-logout-uris` | No       | - | Comma-separated exact URIs allowed for redirection after logout. |
 | `--scopes` | No       | `openid, profile, email, offline_access` | Comma-separated scopes allowed for this client. |
 | `--audience` | No       | - | Comma-separated requested audiences. |
-| `--public` | No       | `false` | Set to true for SPA/Mobile apps (disables secret, enforces PKCE). |
+| `--public` | No       | `false` | Set to true for SPA/Mobile apps: stored as `client_kind` `PUBLIC`, no secret, PKCE enforced. Without it the client is `CONFIDENTIAL`. |
 | `--skip-consent` | No       | `false` | Skip the user consent screen during authorization. |
 
+A confidential client needs either `--secret` or `--print-secret`; the command refuses to generate a secret nobody would see.
+
 ### `get-client`, `update-client`, `delete-client`
-* **Get Usage:** `./shyntr get-client [client_id]`
+* **Get Usage:** `./shyntr get-client [client_id]` (the secret hash is shown as `[REDACTED]`; `get-oidc-connection` and `get-saml-connection` redact the upstream client secret and the SP private key the same way)
 * **Update Usage:** `./shyntr update-client [client_id] [--name] [--redirect-uris] [--post-logout-uris] [--scopes] [--secret]`
 * **Delete Usage:** `./shyntr delete-client [client_id]`
 

@@ -39,7 +39,6 @@ import (
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	shcrypto "github.com/Shyntr/shyntr/pkg/crypto"
 	"github.com/Shyntr/shyntr/pkg/logger"
-	"github.com/Shyntr/shyntr/pkg/utils"
 	"github.com/crewjam/saml"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -363,7 +362,7 @@ func main() {
 	var (
 		clientID, clientName, clientSecret, authMethod                         string
 		redirectURIs, postLogoutURIs, clientScopes, clientAudience, grantTypes []string
-		isPublic, skipConsent                                                  bool
+		isPublic, skipConsent, printSecret                                     bool
 	)
 	var createClientCmd = &cobra.Command{
 		Use:   "create-client",
@@ -375,85 +374,40 @@ func main() {
 				log.Fatalf("Database connection failed: %v", err)
 			}
 
-			if tenantID == "" {
-				tenantID = "default"
-			}
-			if clientID == "" {
-				clientID = uuid.New().String()
-			}
-			if clientName == "" {
-				clientName = "New Client " + clientID
-			}
-			if clientSecret == "" && !isPublic {
-				clientSecret, err = utils.GenerateRandomHex(32)
-				if err != nil {
-					log.Fatalf("Failed to generate client secret: %v", err)
-				}
-			}
-			if len(redirectURIs) == 0 {
-				redirectURIs = []string{"http://localhost:8080/callback"}
-			}
-			if len(clientScopes) == 0 {
-				clientScopes = []string{"openid", "profile", "email", "offline_access"}
+			client, generatedSecret, err := cli.PrepareCLIClient(context.Background(), []byte(cfg.AppSecret), cli.CreateClientOptions{
+				TenantID:       tenantID,
+				ClientID:       clientID,
+				Name:           clientName,
+				Secret:         clientSecret,
+				AuthMethod:     authMethod,
+				RedirectURIs:   redirectURIs,
+				PostLogoutURIs: postLogoutURIs,
+				Scopes:         clientScopes,
+				Audience:       clientAudience,
+				GrantTypes:     grantTypes,
+				Public:         isPublic,
+				SkipConsent:    skipConsent,
+				PrintSecret:    printSecret,
+			})
+			if err != nil {
+				log.Fatalf("create-client: %v", err)
 			}
 
-			hashedSecret := ""
-			if clientSecret != "" {
-				fositeCfg := &fosite.Config{GlobalSecret: []byte(cfg.AppSecret)}
-				hashedSecret, err = shcrypto.HashSecret(context.Background(), fositeCfg, clientSecret)
-				if err != nil {
-					log.Fatalf("Failed to hash client secret: %v", err)
-				}
-			}
-
-			if authMethod == "" {
-				authMethod = "client_secret_basic"
-			}
-			if isPublic {
-				authMethod = "none"
-			}
-
-			if len(grantTypes) == 0 {
-				grantTypes = []string{"authorization_code"}
-				if !isPublic {
-					grantTypes = append(grantTypes, "client_credentials")
-				}
-			}
-
-			client := models.OAuth2ClientGORM{
-				ID:                      clientID,
-				TenantID:                tenantID,
-				Name:                    clientName,
-				Secret:                  hashedSecret,
-				RedirectURIs:            redirectURIs,
-				PostLogoutRedirectURIs:  postLogoutURIs,
-				Audience:                clientAudience,
-				GrantTypes:              grantTypes,
-				ResponseTypes:           []string{"code"},
-				ResponseModes:           []string{"query", "form_post"},
-				Scopes:                  clientScopes,
-				TokenEndpointAuthMethod: authMethod,
-				Public:                  isPublic,
-				EnforcePKCE:             true, // OAuth 2.1 Requirement
-				SkipConsent:             skipConsent,
-			}
-
-			if err := db.Create(&client).Error; err != nil {
+			if err := db.Create(client).Error; err != nil {
 				log.Fatalf("Failed: %v", err)
 			}
 
-			log.Printf("Client Created Successfully!")
-			log.Printf("Tenant: %s", client.TenantID)
-			log.Printf("Client ID: %s", client.ID)
-			if !isPublic {
-				log.Printf("Client Secret: %s", clientSecret)
+			log.Printf("Client created: %s client %q in tenant %q", client.ClientKind, client.ID, client.TenantID)
+			// The generated secret goes to stdout once, never through the logger.
+			if generatedSecret != "" {
+				fmt.Fprintf(os.Stdout, "client_secret=%s\n", generatedSecret)
 			}
 		},
 	}
 	createClientCmd.Flags().StringVar(&tenantID, "tenant-id", "default", "Tenant ID")
 	createClientCmd.Flags().StringVar(&clientID, "client-id", "", "Client ID (Auto-generated if empty)")
 	createClientCmd.Flags().StringVar(&clientName, "name", "", "Client Name")
-	createClientCmd.Flags().StringVar(&clientSecret, "secret", "", "Client Secret (Auto-generated if empty)")
+	createClientCmd.Flags().StringVar(&clientSecret, "secret", "", "Client Secret (confidential clients; see --print-secret)")
 	createClientCmd.Flags().StringVar(&authMethod, "auth-method", "", "Token endpoint authentication method")
 	createClientCmd.Flags().StringSliceVar(&redirectURIs, "redirect-uris", nil, "Comma separated Redirect URIs")
 	createClientCmd.Flags().StringSliceVar(&postLogoutURIs, "post-logout-uris", nil, "Comma separated Post Logout URIs")
@@ -461,6 +415,7 @@ func main() {
 	createClientCmd.Flags().StringSliceVar(&clientAudience, "audience", nil, "Comma separated audiences")
 	createClientCmd.Flags().BoolVar(&isPublic, "public", false, "Is Public Client (SPA/Mobile)")
 	createClientCmd.Flags().BoolVar(&skipConsent, "skip-consent", false, "Skip user consent screen")
+	createClientCmd.Flags().BoolVar(&printSecret, "print-secret", false, "Generate the client secret and print it once to stdout (never logged)")
 
 	var injectJWKSCmd = &cobra.Command{
 		Use:   "inject-jwks [client_id] [jwks_file]",
@@ -501,7 +456,7 @@ func main() {
 			if err := db.First(&client, "id = ?", args[0]).Error; err != nil {
 				log.Fatalf("Client not found: %v", err)
 			}
-			printJSON(client)
+			printJSON(cli.RedactedClient(client))
 		},
 	}
 
@@ -821,7 +776,7 @@ func main() {
 			if err := db.First(&conn, "id = ?", args[0]).Error; err != nil {
 				log.Fatalf("Not Found: %v", err)
 			}
-			printJSON(conn)
+			printJSON(cli.RedactedSAMLConnection(conn))
 		},
 	}
 
@@ -930,7 +885,7 @@ func main() {
 			if err := db.First(&conn, "id = ?", args[0]).Error; err != nil {
 				log.Fatalf("Not Found: %v", err)
 			}
-			printJSON(conn)
+			printJSON(cli.RedactedOIDCConnection(conn))
 		},
 	}
 
