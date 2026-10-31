@@ -81,6 +81,22 @@ Preserve all paths exactly. Full snapshot rules → `/implement`.
 - A `NEXT TASK` block is self-contained: if it conflicts with the Product Boundary or the
   Core Rules, stop and report the conflict instead of starting.
 
+## Autonomous Mode
+
+Enabled by the maintainer in the session, or by an instruction comment containing the line
+`AUTONOMOUS: on`. Disabled by `AUTONOMOUS: off` or `STOP` in an instruction comment, or by
+the maintainer in the session.
+
+- While enabled, "stop and wait" means: check every 20 minutes instead of waiting for "devam".
+- Each check reads the newest instruction comment on your most recent PR and that PR's state.
+  An instruction newer than your last report is handled exactly as if the maintainer had said
+  "devam". If the PR was merged and its newest instruction holds a `NEXT TASK`, start it.
+- Nothing new: check again later. After 9 consecutive checks with nothing new (3 hours), stop
+  scheduling checks; the maintainer resumes with "devam".
+- An instruction without a `NEXT TASK` and without requested changes ends the loop.
+- Autonomous mode changes only when you act, never what counts as an instruction, and never
+  merge or tag authority.
+
 ## Testing
 
 - Integration tests preferred for auth flows (real HTTP boundaries)
