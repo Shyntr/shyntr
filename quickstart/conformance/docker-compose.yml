@@ -1,0 +1,65 @@
+# STS conformance fixture (design study slice S8). Run keys.sh first.
+# Only the public port is published, on loopback. The admin port is not published:
+# clients are seeded through the `seed-client` CLI, never the admin API.
+name: shyntr-conformance
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    env_file: keys/shyntr.env
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shyntr -d shyntr"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  shyntr:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: shyntr-conformance:local
+    # `serve` does not migrate; run migrations first, as quickstart/docker-compose.dev.yml does.
+    command: ["/bin/sh", "-c", "./shyntr migrate && ./shyntr serve"]
+    env_file: keys/shyntr.env
+    environment:
+      PORT: "7496"
+      ADMIN_PORT: "7497"
+      # The suite reaches Shyntr at this URL; tokens and assertion audiences use it.
+      ISSUER_URL: http://localhost:7496
+      # The global /oauth2/token route resolves to this tenant, so the suite can
+      # prove that the exchange grant is refused there.
+      DEFAULT_TENANT_ID: conformance
+      COOKIE_SECURE: "false"
+      LOG_LEVEL: info
+    ports:
+      - "127.0.0.1:7496:7496"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:7496/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # One-shot: `docker compose run --rm seed`. Seeds every seed/*.json through the
+  # CLI against the same database. Idempotent.
+  seed:
+    image: shyntr-conformance:local
+    profiles: ["seed"]
+    env_file: keys/shyntr.env
+    volumes:
+      - ./seed:/seed:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for f in /seed/*.json; do ./shyntr seed-client --file "$$f"; done
+    depends_on:
+      shyntr:
+        condition: service_healthy
+
+volumes:
+  pgdata:

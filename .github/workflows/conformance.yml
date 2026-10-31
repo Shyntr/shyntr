@@ -1,0 +1,52 @@
+name: "Shyntr STS Conformance"
+
+# Black-box conformance of the delegated token-exchange profile (design study S8):
+# builds Shyntr from this checkout, deploys it with postgres, seeds the test client
+# through the CLI, and runs test/conformance over HTTP only.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    name: STS Conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_FILE: quickstart/conformance/docker-compose.yml
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v6
+
+      - name: Set up Go (from go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Generate fixture keys (gitignored, per run)
+        run: ./quickstart/conformance/keys.sh
+
+      - name: Start postgres and Shyntr
+        run: docker compose up -d --build --wait --wait-timeout 300 shyntr
+
+      - name: Seed clients through the CLI
+        run: docker compose run --rm seed
+
+      - name: Run the black-box suite
+        run: go test -tags conformance ./test/conformance/... -count=1 -v
+        env:
+          SHYNTR_URL: http://localhost:7496
+          SHYNTR_CLIENT_JWK: ${{ github.workspace }}/quickstart/conformance/keys/client.jwk.json
+
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

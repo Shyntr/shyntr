@@ -1,0 +1,21 @@
+{
+  "tenant_id": "conformance",
+  "client_id": "sts-conformance-agent",
+  "name": "STS conformance agent",
+  "client_kind": "WORKLOAD",
+  "token_endpoint_auth_method": "private_key_jwt",
+  "grant_types": [
+    "urn:ietf:params:oauth:grant-type:token-exchange",
+    "client_credentials"
+  ],
+  "scopes": ["openid", "profile"],
+  "jwks": "__CLIENT_JWKS__",
+  "tap_policy": {
+    "enabled": true,
+    "allowed_subject_patterns": ["user:*"],
+    "allowed_passthrough_claims": ["delegation_ref"]
+  },
+  "allowed_subject_token_types": ["urn:ietf:params:oauth:token-type:jwt"],
+  "exchange_allowed_audiences": ["agent://conformance-b"],
+  "exchange_max_ttl": "300s"
+}

@@ -227,3 +227,37 @@ Scope: widen `KeyManager` to algorithm-aware keys; `crypto_keys.algorithm` drive
 - This PR adds exactly one file (`docs/design/delegated-token-exchange-study.md`). There is no docs index to update (`docs/` has no index file; `README.md` links only `docs/testing/TEST_ARCHITECTURE_PROGRESS.md`).
 - No Go source, configuration, or dependency changed; the CI gates (`.github/workflows/dev.yml`, `e2e-lanes.yml`, `release.yml`) are unaffected by construction and must be shown green on the PR.
 - Fosite claims verified against `ory/fosite` tag `v0.47.0` source: `handler/` directory listing (no RFC 8693/8628 handler), `client_authentication.go:105-130, 150-187, 227-245`, `token/jwt/jwt.go:43-57, 143-159`, `config.go:213-229, 249-252`, `config_default.go:448-457`, and the absence of any clock-skew option.
+
+## Conformance
+
+The profile is proven from the outside by a reproducible fixture and a black-box
+suite (slice S8, R9):
+
+- **Fixture**: `quickstart/conformance/`. It runs postgres and Shyntr built from
+  the repository and seeds one WORKLOAD client through `shyntr seed-client`; the
+  admin port is never published. All keys are generated per run into a gitignored
+  directory.
+- **Suite**: `test/conformance/` (build tag `conformance`). It uses HTTP only and
+  imports nothing from `internal/`.
+- **CI**: the `Shyntr STS Conformance` workflow (`.github/workflows/conformance.yml`).
+
+The suite proves these assertions:
+
+- Discovery advertises the token-exchange grant and ES256 client assertions.
+- The tenant JWKS publishes one RSA and one EC P-256 signing key, each with a `kid`.
+- A trusted-asserting-party exchange issues an ES256 `at+jwt` that verifies against
+  the JWKS entry named by its `kid`. The token carries:
+  - the asserted `sub` and exactly one `aud` from the client's allow-list;
+  - `act.sub` equal to the authenticated client, with the asserted actor nested as
+    `act.act`;
+  - an allow-listed consumer claim passed through verbatim;
+  - a lifetime within the client's `exchange_max_ttl`.
+- These requests are refused:
+  - a replayed subject assertion (`invalid_request`);
+  - an audience outside the allow-list (`invalid_target`);
+  - a subject outside the TAP policy (`invalid_request`);
+  - the exchange on the global token route (`unsupported_grant_type`);
+  - a client assertion whose algorithm does not match the registered key
+    (`invalid_client`).
+- The issued token introspects as active for the client that received it.
+
