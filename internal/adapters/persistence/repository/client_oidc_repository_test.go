@@ -151,3 +151,64 @@ func TestOAuth2ClientRepository_UpdateRespectsTenantBoundary(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Tenant A Client", fetched.Name)
 }
+
+// TestOAuth2ClientRepository_UpdateClearsFieldsOnKindChange is the regression test for
+// a confidential client converted to WORKLOAD: the secret, redirect URIs and response
+// types must be cleared and "public" must be able to flip to false, even though those
+// are zero values. Optional columns the update omits keep their stored value.
+func TestOAuth2ClientRepository_UpdateClearsFieldsOnKindChange(t *testing.T) {
+	t.Parallel()
+	db := setupOIDCRepoTestDB(t)
+	repo := repository.NewOAuth2ClientRepository(db)
+	ctx := context.Background()
+
+	client := &model.OAuth2Client{
+		ID:                      "client_oidc_kind",
+		TenantID:                "tenant-a",
+		Name:                    "Was confidential",
+		ClientKind:              model.ClientKindConfidential,
+		Secret:                  "$2a$10$hashedsecret",
+		RedirectURIs:            []string{"https://app.example.com/callback"},
+		GrantTypes:              []string{"authorization_code"},
+		ResponseTypes:           []string{"code"},
+		Scopes:                  []string{"openid"},
+		TokenEndpointAuthMethod: "client_secret_basic",
+		EnforcePKCE:             true,
+		JwksURI:                 "https://app.example.com/jwks.json",
+	}
+	require.NoError(t, repo.Create(ctx, client))
+
+	workload := &model.OAuth2Client{
+		ID:                      client.ID,
+		TenantID:                client.TenantID,
+		Name:                    "Now workload",
+		ClientKind:              model.ClientKindWorkload,
+		GrantTypes:              []string{"client_credentials"},
+		Scopes:                  []string{"payments:write"},
+		TokenEndpointAuthMethod: "private_key_jwt",
+	}
+	require.NoError(t, repo.Update(ctx, workload))
+
+	fetched, err := repo.GetByTenantAndID(ctx, client.TenantID, client.ID)
+	require.NoError(t, err)
+	assert.Equal(t, model.ClientKindWorkload, fetched.ClientKind)
+	assert.Equal(t, "Now workload", fetched.Name)
+	assert.Empty(t, fetched.Secret, "secret must be cleared on conversion to WORKLOAD")
+	assert.Empty(t, fetched.RedirectURIs, "redirect URIs must be cleared")
+	assert.Empty(t, fetched.ResponseTypes, "response types must be cleared")
+	assert.False(t, fetched.Public)
+	assert.False(t, fetched.EnforcePKCE)
+	assert.Equal(t, []string{"client_credentials"}, fetched.GrantTypes)
+	assert.Equal(t, "https://app.example.com/jwks.json", fetched.JwksURI, "omitted optional columns keep their stored value")
+
+	// PUBLIC -> CONFIDENTIAL must be able to write public=false as well.
+	pub := &model.OAuth2Client{ID: "client_oidc_pub", TenantID: "tenant-a", Name: "Public", ClientKind: model.ClientKindPublic, Public: true,
+		RedirectURIs: []string{"https://spa.example.com/cb"}, GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, TokenEndpointAuthMethod: "none", EnforcePKCE: true}
+	require.NoError(t, repo.Create(ctx, pub))
+	require.NoError(t, repo.Update(ctx, &model.OAuth2Client{ID: pub.ID, TenantID: pub.TenantID, Name: "Confidential", ClientKind: model.ClientKindConfidential, Public: false,
+		Secret: "$2a$10$hashed", RedirectURIs: pub.RedirectURIs, GrantTypes: pub.GrantTypes, ResponseTypes: pub.ResponseTypes, TokenEndpointAuthMethod: "client_secret_basic", EnforcePKCE: true}))
+	fetchedPub, err := repo.GetByTenantAndID(ctx, pub.TenantID, pub.ID)
+	require.NoError(t, err)
+	assert.False(t, fetchedPub.Public)
+	assert.Equal(t, model.ClientKindConfidential, fetchedPub.ClientKind)
+}

@@ -86,10 +86,10 @@ func main() {
 			}
 
 			logger.Log.Info("Running OAuth 2.1 security enforcements on existing data...")
-			if err := db.Exec("UPDATE o_auth2_clients SET enforce_pkce = true WHERE enforce_pkce = false").Error; err != nil {
+			if err := persistence.EnforcePKCEOnInteractiveClients(db); err != nil {
 				logger.Log.Error("Failed to enforce PKCE on existing clients", zap.Error(err))
 			} else {
-				logger.Log.Info("PKCE enforced for all existing clients.")
+				logger.Log.Info("PKCE enforced for all existing interactive (non-WORKLOAD) clients.")
 			}
 
 			logger.Log.Info("Database migration completed successfully.")

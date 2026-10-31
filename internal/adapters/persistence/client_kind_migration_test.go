@@ -97,3 +97,31 @@ func TestMigrateDB_RepairsFaultyClientKind(t *testing.T) {
 	require.NoError(t, MigrateDB(db))
 	assert.Equal(t, want, clientKinds(t, db))
 }
+
+// TestEnforcePKCEOnInteractiveClients: the migrate command's OAuth 2.1 enforcement
+// must not touch WORKLOAD clients, which have no authorization-code flow and are
+// stored with enforce_pkce = false.
+func TestEnforcePKCEOnInteractiveClients(t *testing.T) {
+	t.Parallel()
+	db := openMigrationTestDB(t)
+	require.NoError(t, MigrateDB(db))
+	require.NoError(t, db.Table("o_auth2_clients").Create([]map[string]interface{}{
+		{"id": "agent", "tenant_id": "default", "name": "agent", "public": false, "client_kind": string(model.ClientKindWorkload), "enforce_pkce": false},
+		{"id": "backend", "tenant_id": "default", "name": "backend", "public": false, "client_kind": string(model.ClientKindConfidential), "enforce_pkce": false},
+		{"id": "spa", "tenant_id": "default", "name": "spa", "public": true, "client_kind": string(model.ClientKindPublic), "enforce_pkce": false},
+	}).Error)
+
+	require.NoError(t, EnforcePKCEOnInteractiveClients(db))
+	require.NoError(t, EnforcePKCEOnInteractiveClients(db))
+
+	var rows []struct {
+		ID          string
+		EnforcePKCE bool
+	}
+	require.NoError(t, db.Table("o_auth2_clients").Select("id, enforce_pkce").Scan(&rows).Error)
+	got := map[string]bool{}
+	for _, r := range rows {
+		got[r.ID] = r.EnforcePKCE
+	}
+	assert.Equal(t, map[string]bool{"agent": false, "backend": true, "spa": true}, got)
+}
