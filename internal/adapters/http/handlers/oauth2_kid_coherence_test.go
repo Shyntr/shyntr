@@ -38,7 +38,9 @@ func fetchTenantJWKS(t *testing.T, env *oidcE2EEnv, tenantID string) *jose.JSONW
 func requireKidResolvesAndVerifies(t *testing.T, jwks *jose.JSONWebKeySet, rawToken string) *jwt.JSONWebToken {
 	t.Helper()
 
-	token, err := jwt.ParseSigned(rawToken, []jose.SignatureAlgorithm{jose.RS256})
+	// Shyntr issues RS256 (ID tokens, default access tokens) and ES256 (exchanged
+	// tokens, S-ALG); the JWKS entry selected by kid must carry the token's alg.
+	token, err := jwt.ParseSigned(rawToken, []jose.SignatureAlgorithm{jose.RS256, jose.ES256})
 	require.NoError(t, err)
 	require.Len(t, token.Headers, 1)
 
@@ -48,6 +50,7 @@ func requireKidResolvesAndVerifies(t *testing.T, jwks *jose.JSONWebKeySet, rawTo
 	matches := jwks.Key(kid)
 	require.Len(t, matches, 1, "kid %q must resolve to exactly one JWKS entry", kid)
 	assert.Equal(t, "sig", matches[0].Use)
+	assert.Equal(t, string(token.Headers[0].Algorithm), matches[0].Algorithm, "JWKS alg must match the token alg")
 
 	claims := map[string]interface{}{}
 	require.NoError(t, token.Claims(matches[0].Key, &claims), "JWKS key selected by kid must verify the token")

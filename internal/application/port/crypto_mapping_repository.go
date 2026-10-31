@@ -13,6 +13,12 @@ type CryptoKeyRepository interface {
 	Save(ctx context.Context, key *model.CryptoKey) error
 	GetActiveKey(ctx context.Context, use string) (*model.CryptoKey, error)
 	GetKeysByStates(ctx context.Context, use string, states []model.KeyState) ([]*model.CryptoKey, error)
+	// GetActiveKeyByAlgorithm returns the ACTIVE key of one (use, algorithm) pair. The
+	// key ring holds several ACTIVE signing keys of different algorithms side by side
+	// (RS256 and ES256), so use alone no longer identifies a key.
+	GetActiveKeyByAlgorithm(ctx context.Context, use, algorithm string) (*model.CryptoKey, error)
+	// GetKeysByStatesAndAlgorithm is GetKeysByStates narrowed to one algorithm.
+	GetKeysByStatesAndAlgorithm(ctx context.Context, use, algorithm string, states []model.KeyState) ([]*model.CryptoKey, error)
 	DeleteKey(ctx context.Context, id string) error
 }
 

@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"crypto"
 	"strings"
 	"sync"
 	"time"
@@ -82,20 +83,39 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 	tenantConfig.TokenURL = baseURL + "/t/" + tenantID + "/oauth2/token"
 
 	store := iam.NewFositeStore(p.db, p.clientRepo, p.jtiRepo)
-	// One lookup yields both the signing key and its JWKS kid, so every JWT fosite
-	// signs (ID token, JWT access token) carries the kid of the key that signed it,
-	// whatever the stored session says. See iam.KidSigner.
-	activeKey := func(ctx context.Context) (interface{}, string, error) {
-		privKey, kid, err := p.keyMgr.GetActivePrivateKey(ctx, "sig")
-		if err != nil {
-			return nil, "", err
+	// Key ring model (design study S-ALG):
+	//   - Generate: one KidSigner per algorithm. One lookup yields both the signing key
+	//     and its JWKS kid, so every JWT fosite signs carries the kid of the key that
+	//     signed it, whatever the stored session says (iam.KidSigner).
+	//   - Validate/Decode: the ring. The key is selected by the token's kid across all
+	//     published signing keys (PENDING/ACTIVE/PASSIVE, RSA and EC), so a token signed
+	//     by a demoted key verifies until it expires and an ES256 exchanged token
+	//     introspects and re-exchanges (iam.RingVerifier).
+	// ID tokens and default access tokens are issued with RS256; the RFC 8693 exchange
+	// issues with the dedicated ES256 key. SAML, JWE and client authentication do not
+	// go through these strategies and are untouched.
+	activeKeyFor := func(alg string) iam.ActiveSigningKeyFunc {
+		return func(ctx context.Context) (interface{}, string, error) {
+			key, kid, err := p.keyMgr.GetActiveSigner(ctx, alg)
+			if err != nil {
+				return nil, "", err
+			}
+			return key, kid, nil
 		}
-		return privKey, kid, nil
 	}
-	signer := &iam.KidSigner{GetActiveKey: activeKey}
+	ring := func(ctx context.Context) (map[string]crypto.PublicKey, error) {
+		return p.keyMgr.GetVerificationKeys(ctx)
+	}
+	signer := &iam.RingVerifier{Generator: &iam.KidSigner{GetActiveKey: activeKeyFor(AlgRS256)}, Keys: ring}
+	exchangeSigner := &iam.RingVerifier{Generator: &iam.KidSigner{GetActiveKey: activeKeyFor(AlgES256)}, Keys: ring}
 	hmacStrategy := compose.NewOAuth2HMACStrategy(tenantConfig)
 	jwtStrategy := &oauth2.DefaultJWTStrategy{
 		Signer:          signer,
+		HMACSHAStrategy: hmacStrategy,
+		Config:          tenantConfig,
+	}
+	exchangeStrategy := &oauth2.DefaultJWTStrategy{
+		Signer:          exchangeSigner,
 		HMACSHAStrategy: hmacStrategy,
 		Config:          tenantConfig,
 	}
@@ -120,6 +140,7 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 		tokenexchange.NewFactory(tokenexchange.Deps{
 			Issuer:        tenantIssuer,
 			Signer:        signer,
+			AccessTokens:  exchangeStrategy,
 			IsTenantRoute: tokenexchange.IsTenantRouteFromContext(consts.ContextKeyTenantRoute),
 			TAP:           &security.TAPVerifier{JTIs: tapJTIStore{repo: p.jtiRepo}},
 			RemoteKeys:    p.jwksCache,

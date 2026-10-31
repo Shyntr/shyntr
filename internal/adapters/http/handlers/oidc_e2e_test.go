@@ -199,6 +199,8 @@ func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 	r.POST("/t/:tenant_id/oauth2/token", oauthHandler.Token)
 	r.POST("/oauth2/token", oauthHandler.Token)
 	r.POST("/t/:tenant_id/oauth2/revoke", oauthHandler.Revoke)
+	r.POST("/t/:tenant_id/oauth2/introspect", oauthHandler.Introspect)
+	r.POST("/oauth2/introspect", oauthHandler.Introspect)
 	r.GET("/t/:tenant_id/userinfo", oauthHandler.UserInfo)
 	r.GET("/userinfo", oauthHandler.UserInfo)
 	r.GET("/t/:tenant_id/oauth2/logout", oauthHandler.Logout)

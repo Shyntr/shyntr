@@ -14,8 +14,14 @@ import (
 type Deps struct {
 	// Issuer is the tenant issuer URL.
 	Issuer string
-	// Signer verifies Shyntr-issued subject tokens (the tenant KidSigner).
+	// Signer verifies Shyntr-issued subject tokens: the tenant ring verifier, so a
+	// subject token signed by any published signing key (RS256 default tokens, ES256
+	// exchanged tokens, demoted keys) is accepted.
 	Signer fositejwt.Signer
+	// AccessTokens issues the exchanged token. When set it replaces the tenant's
+	// default access-token strategy for this grant only (the ES256 exchange signer);
+	// nil keeps the strategy fosite composes with.
+	AccessTokens oauth2.AccessTokenStrategy
 	// IsTenantRoute distinguishes tenant-scoped from global token endpoints.
 	IsTenantRoute TenantRouteChecker
 	// TAP verifies self-signed subject tokens of trusted asserting parties.
@@ -28,11 +34,15 @@ type Deps struct {
 // tenant.
 func NewFactory(deps Deps) compose.Factory {
 	return func(config fosite.Configurator, storage interface{}, strategy interface{}) interface{} {
+		accessTokens := deps.AccessTokens
+		if accessTokens == nil {
+			accessTokens = strategy.(oauth2.AccessTokenStrategy)
+		}
 		return &Handler{
 			Issuer: deps.Issuer,
 			Signer: deps.Signer,
 			Helper: &oauth2.HandleHelper{
-				AccessTokenStrategy: strategy.(oauth2.AccessTokenStrategy),
+				AccessTokenStrategy: accessTokens,
 				AccessTokenStorage:  storage.(oauth2.AccessTokenStorage),
 				Config:              config,
 			},

@@ -81,6 +81,17 @@ func MigrateDB(db *gorm.DB) error {
 		}
 	}
 
+	// Signing keys are selected by (use, algorithm) since the key ring holds RS256 and
+	// ES256 keys side by side. Every key written before the EC kind existed is RSA
+	// (PKCS#1); pin an empty algorithm to RS256 once so the exact-match lookups see it.
+	if db.Migrator().HasTable(&models.CryptoKeyGORM{}) {
+		if err := db.Model(&models.CryptoKeyGORM{}).
+			Where("algorithm IS NULL OR algorithm = ''").
+			Update("algorithm", "RS256").Error; err != nil {
+			return err
+		}
+	}
+
 	if db.Migrator().HasTable("o_auth2_sessions") {
 		if db.Dialector.Name() == "postgres" {
 			fixPrimaryKeySQL := `

@@ -20,4 +20,5 @@ const (
 	EnvAppSecret     = "APP_SECRET"
 	EnvDatabaseDSN   = "DSN"
 	EnvRSAPrivateKey = "APP_PRIVATE_KEY_BASE64"
+	EnvECPrivateKey  = "APP_EC_PRIVATE_KEY_BASE64"
 )
