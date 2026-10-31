@@ -44,6 +44,12 @@ func MigrateDB(db *gorm.DB) error {
 		return err
 	}
 
+	// Decided before AutoMigrate: AutoMigrate adds client_kind with DEFAULT
+	// 'CONFIDENTIAL', after which a pre-S3 row is indistinguishable from a
+	// confidential one.
+	clientKindIsNew := db.Migrator().HasTable(&models.OAuth2ClientGORM{}) &&
+		!db.Migrator().HasColumn(&models.OAuth2ClientGORM{}, "ClientKind")
+
 	if err := db.AutoMigrate(
 		&models.TenantGORM{},
 		&models.OAuth2ClientGORM{},
@@ -70,9 +76,28 @@ func MigrateDB(db *gorm.DB) error {
 		return err
 	}
 
-	// One-off backfill of client_kind for rows that predate the column: PUBLIC where
-	// public=true, CONFIDENTIAL otherwise. Rows that already carry a kind are untouched.
+	// client_kind for rows that predate the column (design study S3). On the first
+	// migration that adds the column, public rows become PUBLIC; the column default
+	// covers the rest.
 	if db.Migrator().HasTable(&models.OAuth2ClientGORM{}) {
+		if clientKindIsNew {
+			if err := db.Model(&models.OAuth2ClientGORM{}).
+				Where("public = ?", true).
+				Update("client_kind", string(model.ClientKindPublic)).Error; err != nil {
+				return err
+			}
+		}
+		// Repair, idempotent, every run: deployments migrated by the first S3 code
+		// (backfill after AutoMigrate) hold public clients as CONFIDENTIAL. public=true
+		// with CONFIDENTIAL is a contradiction Validate() refuses, so no correct row
+		// matches.
+		if err := db.Model(&models.OAuth2ClientGORM{}).
+			Where("public = ? AND client_kind = ?", true, string(model.ClientKindConfidential)).
+			Update("client_kind", string(model.ClientKindPublic)).Error; err != nil {
+			return err
+		}
+		// Rows written without a kind (empty or NULL): PUBLIC where public=true,
+		// CONFIDENTIAL otherwise. Rows that already carry a kind are untouched.
 		if err := db.Model(&models.OAuth2ClientGORM{}).
 			Where("client_kind IS NULL OR client_kind = ''").
 			Where("public = ?", true).
@@ -380,4 +405,15 @@ func migrateBlacklistedJTIScope(db *gorm.DB) error {
              END IF;
           END $$;
           `).Error
+}
+
+// EnforcePKCEOnInteractiveClients is the `migrate` command's OAuth 2.1 enforcement:
+// PKCE on for every client that can run the authorization-code flow. WORKLOAD
+// clients have no authorization-code grant and are stored with enforce_pkce=false
+// (Validate() sets it); they are excluded.
+func EnforcePKCEOnInteractiveClients(db *gorm.DB) error {
+	return db.Model(&models.OAuth2ClientGORM{}).
+		Where("enforce_pkce = ?", false).
+		Where("client_kind IS NULL OR client_kind <> ?", string(model.ClientKindWorkload)).
+		Update("enforce_pkce", true).Error
 }
