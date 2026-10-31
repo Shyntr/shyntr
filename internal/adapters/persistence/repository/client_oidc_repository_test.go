@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -211,4 +212,59 @@ func TestOAuth2ClientRepository_UpdateClearsFieldsOnKindChange(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, fetchedPub.Public)
 	assert.Equal(t, model.ClientKindConfidential, fetchedPub.ClientKind)
+}
+
+// The two statements of Update must commit or roll back together. A failure of the
+// second (kind-sensitive) statement must leave none of the first statement's
+// changes behind; otherwise a concurrent update could interleave between them.
+func TestOAuth2ClientRepository_UpdateIsAtomic(t *testing.T) {
+	t.Parallel()
+	db := setupOIDCRepoTestDB(t)
+	repo := repository.NewOAuth2ClientRepository(db)
+	ctx := context.Background()
+
+	client := &model.OAuth2Client{
+		ID:                      "client_oidc_atomic",
+		TenantID:                "tenant-a",
+		Name:                    "Original",
+		ClientKind:              model.ClientKindConfidential,
+		Secret:                  "$2a$10$hashedsecret",
+		RedirectURIs:            []string{"https://app.example.com/callback"},
+		GrantTypes:              []string{"authorization_code"},
+		ResponseTypes:           []string{"code"},
+		Scopes:                  []string{"openid"},
+		TokenEndpointAuthMethod: "client_secret_basic",
+		EnforcePKCE:             true,
+	}
+	require.NoError(t, repo.Create(ctx, client))
+
+	errSecondStatement := errors.New("second statement failed")
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:fail_kind_columns", func(tx *gorm.DB) {
+		for _, column := range tx.Statement.Selects {
+			if column == "ClientKind" {
+				_ = tx.AddError(errSecondStatement)
+				return
+			}
+		}
+	}))
+
+	err := repo.Update(ctx, &model.OAuth2Client{
+		ID:                      client.ID,
+		TenantID:                client.TenantID,
+		Name:                    "Renamed",
+		ClientKind:              model.ClientKindWorkload,
+		GrantTypes:              []string{"client_credentials"},
+		Scopes:                  []string{"payments:write"},
+		TokenEndpointAuthMethod: "private_key_jwt",
+	})
+	require.ErrorIs(t, err, errSecondStatement)
+
+	require.NoError(t, db.Callback().Update().Remove("test:fail_kind_columns"))
+	fetched, err := repo.GetByTenantAndID(ctx, client.TenantID, client.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Original", fetched.Name, "the first statement must be rolled back")
+	assert.Equal(t, "client_secret_basic", fetched.TokenEndpointAuthMethod)
+	assert.Equal(t, []string{"authorization_code"}, fetched.GrantTypes)
+	assert.Equal(t, model.ClientKindConfidential, fetched.ClientKind)
+	assert.Equal(t, "$2a$10$hashedsecret", fetched.Secret)
 }
