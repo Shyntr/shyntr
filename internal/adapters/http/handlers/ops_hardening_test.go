@@ -2,6 +2,9 @@ package handlers_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +20,7 @@ import (
 	"github.com/Shyntr/shyntr/internal/application/usecase"
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	"github.com/gin-gonic/gin"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -218,4 +222,30 @@ func TestOIDCE2E_CoreFlow_TokenEndpointFailureLimitHoldsUnderConcurrency(t *test
 	}
 	assert.Equal(t, 3, counts[http.StatusUnauthorized], "only the burst reaches authentication: %v", counts)
 	assert.Equal(t, guesses-3, counts[http.StatusTooManyRequests], "the rest are refused before authentication: %v", counts)
+}
+
+// Planner finding on #75: a client that authenticates with private_key_jwt has no
+// secret to guess, so the failure limit must not apply to it. Otherwise anyone who
+// names a WORKLOAD client could keep it in 429.
+func TestOIDCE2E_CoreFlow_FailureLimitNeverLocksOutAssertionClients(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	w := registerWorkloadClient(t, env)
+	env.oauth.TokenAuthFailureLimiter = ratelimit.NewBounded(0.001, 3, 100)
+
+	stranger, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	for i := 0; i < 10; i++ {
+		form := w.authForm(w.clientAssertion(t, jose.ES256, stranger))
+		form.Set("grant_type", "client_credentials")
+		rec, body := w.post(t, form)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "invalid assertion %d is refused, never limited: %v", i, body)
+		assert.Equal(t, "invalid_client", body["error"])
+	}
+
+	form := w.authForm(w.clientAssertion(t, jose.ES256, w.key))
+	form.Set("grant_type", "client_credentials")
+	form.Set("scope", "payments:write")
+	rec, body := w.post(t, form)
+	require.Equal(t, http.StatusOK, rec.Code, "the valid assertion right after them succeeds: %v", body)
+	assert.NotEmpty(t, body["access_token"])
 }
