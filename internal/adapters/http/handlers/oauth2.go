@@ -2,10 +2,15 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/Shyntr/shyntr/internal/adapters/http/ratelimit"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,13 +44,20 @@ type OAuth2Handler struct {
 	TenantUse        usecase.TenantUseCase
 	ScopeUse         usecase.ScopeUseCase
 	JWKSCache        *utils2.JWKSCache
+	// TokenLimiter bounds /oauth2/token per (tenant, authenticated client) (S7b).
+	// Disabled when TOKEN_RATE_LIMIT_RPS is 0.
+	TokenLimiter *ratelimit.Limiter
 }
 
 func NewOAuth2Handler(p *utils2.Provider, km utils2.KeyManager, cfg *config.Config, OAuth2ClientUse usecase.OAuth2ClientUseCase,
 	AuthReq usecase.AuthUseCase, OAuth2SessionUse usecase.OAuth2SessionUseCase, OIDCConnUse usecase.OIDCConnectionUseCase,
 	TenantUse usecase.TenantUseCase, ScopeUse usecase.ScopeUseCase, jwksCache *utils2.JWKSCache) *OAuth2Handler {
-	return &OAuth2Handler{Provider: p, KeyMgr: km, Config: cfg, OAuth2ClientUse: OAuth2ClientUse, AuthReq: AuthReq,
+	h := &OAuth2Handler{Provider: p, KeyMgr: km, Config: cfg, OAuth2ClientUse: OAuth2ClientUse, AuthReq: AuthReq,
 		OAuth2SessionUse: OAuth2SessionUse, TenantUse: TenantUse, OIDCConnUse: OIDCConnUse, ScopeUse: ScopeUse, JWKSCache: jwksCache}
+	if cfg != nil {
+		h.TokenLimiter = ratelimit.New(cfg.TokenRateLimitRPS, cfg.TokenRateLimitBurst)
+	}
+	return h
 }
 
 func getEffectiveLifespan(clientVal, globalVal string, fallback time.Duration) time.Duration {
@@ -484,6 +496,24 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 		return
 	}
 
+	// Per-client limit, keyed by the authenticated client: an unauthenticated
+	// caller cannot spend another client's budget. It sits after authentication and
+	// before issuance; the only side effect a limited request leaves is a consumed
+	// TAP assertion jti, and no token is issued.
+	if allowed, wait := h.TokenLimiter.Allow(tenantID + "\x00" + ar.GetClient().GetID()); !allowed {
+		logger.FromGin(c).Warn("Token endpoint rate limit exceeded", zap.String("client_id", ar.GetClient().GetID()), zap.String(consts.ContextKeyTenantID, tenantID))
+		if exchange != nil {
+			h.recordExchange(ctx, exchange.refused(ar, &model.ExchangeRefusal{Reason: model.ExchangeReasonRateLimited}, false))
+		}
+		retryAfter := int(math.Ceil(wait.Seconds()))
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		c.Header("Retry-After", strconv.Itoa(retryAfter))
+		payload.WriteOAuth2Error(c, http.StatusTooManyRequests, "slow_down", "Too many token requests for this client; retry after the indicated delay.", nil)
+		return
+	}
+
 	response, err := fositeEngine.NewAccessResponse(ctx, ar)
 	if err != nil {
 		logger.LogFositeError(c, err, "Failed to create access response in TokenEndpoint")
@@ -898,7 +928,52 @@ func (h *OAuth2Handler) Jwks(c *gin.Context) {
 		payload.WriteOAuth2Error(c, http.StatusInternalServerError, "server_error", "The JWKS document could not be generated.", err)
 		return
 	}
-	c.JSON(http.StatusOK, jwks)
+	body, err := json.Marshal(jwks)
+	if err != nil {
+		payload.WriteOAuth2Error(c, http.StatusInternalServerError, "server_error", "The JWKS document could not be generated.", err)
+		return
+	}
+
+	// Cacheable (S7b). The ETag is a digest of the exact document, so any key change
+	// (rotation, promotion, a new key kind) changes it. A max-age well under the
+	// one-hour PENDING period means a relying party sees a new key before it signs.
+	sum := sha256.Sum256(body)
+	etag := `"` + base64.RawURLEncoding.EncodeToString(sum[:16]) + `"`
+	c.Header("ETag", etag)
+	c.Header("Cache-Control", "public, max-age="+strconv.Itoa(h.jwksMaxAgeSeconds()))
+	if ifNoneMatchHas(c.GetHeader("If-None-Match"), etag) {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+}
+
+// defaultJWKSMaxAge applies only when the handler has no configuration. LoadConfig
+// supplies the same default for an unset JWKS_CACHE_MAX_AGE, so a configured value,
+// zero included (consumers revalidate on every use), is always honoured.
+const defaultJWKSMaxAge = 5 * time.Minute
+
+func (h *OAuth2Handler) jwksMaxAgeSeconds() int {
+	maxAge := defaultJWKSMaxAge
+	if h.Config != nil {
+		maxAge = h.Config.JWKSCacheMaxAge
+	}
+	return int(maxAge / time.Second)
+}
+
+// ifNoneMatchHas reports whether an If-None-Match header names etag (RFC 9110
+// §13.1.2: a list of entity tags, or "*"; weak comparison).
+func ifNoneMatchHas(header, etag string) bool {
+	if header == "" {
+		return false
+	}
+	for _, candidate := range strings.Split(header, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" || strings.TrimPrefix(candidate, "W/") == etag {
+			return true
+		}
+	}
+	return false
 }
 
 // Discover godoc

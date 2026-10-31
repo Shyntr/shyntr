@@ -15,11 +15,13 @@ func TestExchangeReason_VocabularyCoversEveryTAPReason(t *testing.T) {
 		model.TAPKeyNotFound, model.TAPAlgRefused, model.TAPSignatureInvalid, model.TAPIssuerMismatch,
 		model.TAPAudienceMismatch, model.TAPExpired, model.TAPTooOld, model.TAPNotYetValid,
 		model.TAPJTIMissing, model.TAPJTIReplayed, model.TAPSubjectRefused, model.TAPTypRefused,
+		model.TAPReplayStoreUnavailable,
 	}
 	for _, r := range tap {
 		assert.True(t, model.ExchangeReason(r).IsValid(), "TAP reason %s must be part of the exchange vocabulary", r)
 	}
-	assert.Len(t, model.ExchangeReasons(), 15+len(tap))
+	assert.True(t, model.ExchangeReasonRateLimited.IsValid())
+	assert.Len(t, model.ExchangeReasons(), 16+len(tap))
 	assert.False(t, model.ExchangeReason("SOMETHING_ELSE").IsValid())
 	assert.False(t, model.ExchangeReason("").IsValid())
 }

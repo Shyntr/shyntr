@@ -131,7 +131,9 @@ func LogFositeError(c *gin.Context, err error, contextMsg string) {
 			zap.String("fosite_error", rfcErr.ErrorField),
 			zap.String("fosite_description", rfcErr.DescriptionField),
 			zap.String("fosite_hint", rfcErr.HintField),
-			zap.String("fosite_debug", rfcErr.DebugField),
+			// The debug text is not logged: it can carry internal details (database
+			// errors, parser output) and is never needed to classify the failure.
+			zap.Bool("fosite_debug_redacted", rfcErr.DebugField != ""),
 		)
 		return
 	}

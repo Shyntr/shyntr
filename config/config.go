@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"log"
 	"os"
+	"time"
 
 	"github.com/Shyntr/shyntr/pkg/consts"
 	"github.com/spf13/viper"
@@ -27,6 +29,15 @@ type Config struct {
 
 	// Security Tuning
 	SkipTLSVerify bool `mapstructure:"SKIP_TLS_VERIFY"`
+	// ClockSkew is the tolerance applied to exp, nbf and iat of trusted-asserting-party
+	// assertions. Bounded to (0, MaxClockSkew].
+	ClockSkew time.Duration `mapstructure:"CLOCK_SKEW"`
+	// TokenRateLimitRPS and TokenRateLimitBurst bound /oauth2/token per authenticated
+	// client (tenant-scoped). RPS 0 disables the limiter.
+	TokenRateLimitRPS   float64 `mapstructure:"TOKEN_RATE_LIMIT_RPS"`
+	TokenRateLimitBurst int     `mapstructure:"TOKEN_RATE_LIMIT_BURST"`
+	// JWKSCacheMaxAge is the Cache-Control max-age of the JWKS document.
+	JWKSCacheMaxAge time.Duration `mapstructure:"JWKS_CACHE_MAX_AGE"`
 
 	// Database Connection Pool
 	DBMaxIdleConns int `mapstructure:"DB_MAX_IDLE_CONNS"`
@@ -70,6 +81,10 @@ func LoadConfig() *Config {
 
 	viper.SetDefault("LOG_LEVEL", "info")
 	viper.SetDefault("SKIP_TLS_VERIFY", false)
+	viper.SetDefault("CLOCK_SKEW", "60s")
+	viper.SetDefault("TOKEN_RATE_LIMIT_RPS", 10)
+	viper.SetDefault("TOKEN_RATE_LIMIT_BURST", 20)
+	viper.SetDefault("JWKS_CACHE_MAX_AGE", "5m")
 
 	viper.SetDefault("DB_MAX_IDLE_CONNS", 20)
 	viper.SetDefault("DB_MAX_OPEN_CONNS", 80)
@@ -96,6 +111,10 @@ func LoadConfig() *Config {
 	mustBind("ID_TOKEN_LIFESPAN")
 	mustBind("LOG_LEVEL")
 	mustBind("SKIP_TLS_VERIFY")
+	mustBind("CLOCK_SKEW")
+	mustBind("TOKEN_RATE_LIMIT_RPS")
+	mustBind("TOKEN_RATE_LIMIT_BURST")
+	mustBind("JWKS_CACHE_MAX_AGE")
 	mustBind("DB_MAX_IDLE_CONNS")
 	mustBind("DB_MAX_OPEN_CONNS")
 
@@ -117,8 +136,32 @@ func LoadConfig() *Config {
 	if len(cfg.AppSecret) != 32 {
 		log.Fatal("APP_SECRET must be exactly 32 bytes.")
 	}
+	if err := cfg.ValidateRuntimeTuning(); err != nil {
+		log.Fatal(err.Error())
+	}
 
 	return &cfg
+}
+
+// MaxClockSkew bounds CLOCK_SKEW: a larger tolerance would let an expired assertion
+// live noticeably longer than its issuer intended.
+const MaxClockSkew = 5 * time.Minute
+
+// ValidateRuntimeTuning checks the operational settings (S7b).
+func (c *Config) ValidateRuntimeTuning() error {
+	if c.ClockSkew <= 0 || c.ClockSkew > MaxClockSkew {
+		return fmt.Errorf("CLOCK_SKEW must be within (0, %s], got %s", MaxClockSkew, c.ClockSkew)
+	}
+	if c.TokenRateLimitRPS < 0 {
+		return fmt.Errorf("TOKEN_RATE_LIMIT_RPS must not be negative, got %v", c.TokenRateLimitRPS)
+	}
+	if c.TokenRateLimitRPS > 0 && c.TokenRateLimitBurst < 1 {
+		return fmt.Errorf("TOKEN_RATE_LIMIT_BURST must be at least 1 when the limiter is enabled, got %d", c.TokenRateLimitBurst)
+	}
+	if c.JWKSCacheMaxAge < 0 || c.JWKSCacheMaxAge > 24*time.Hour {
+		return fmt.Errorf("JWKS_CACHE_MAX_AGE must be within [0, 24h], got %s", c.JWKSCacheMaxAge)
+	}
+	return nil
 }
 
 func mustBind(key string) {

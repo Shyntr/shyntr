@@ -12,6 +12,24 @@ import (
 type HealthUseCase interface {
 	CheckDatabase(ctx context.Context) error
 	GetHealthSummary(ctx context.Context) (*model.HealthSummary, error)
+	// CheckReadiness reports whether this instance can serve token requests: the
+	// database answers and both signing keys (RS256, ES256) load. It never returns
+	// error details, only which check failed.
+	CheckReadiness(ctx context.Context) Readiness
+}
+
+// Readiness check outcomes.
+const (
+	ReadinessOK    = "ok"
+	ReadinessError = "error"
+)
+
+// Readiness is the result of CheckReadiness.
+type Readiness struct {
+	Ready    bool   `json:"-"`
+	Database string `json:"database"`
+	RS256Key string `json:"rs256_signing_key"`
+	ES256Key string `json:"es256_signing_key"`
 }
 
 type healthUseCase struct {
@@ -28,6 +46,22 @@ func NewHealthUseCase(repo port.HealthRepository, km utils.KeyManager) HealthUse
 
 func (u *healthUseCase) CheckDatabase(ctx context.Context) error {
 	return u.repo.Ping(ctx)
+}
+
+func (u *healthUseCase) CheckReadiness(ctx context.Context) Readiness {
+	check := func(err error) string {
+		if err != nil {
+			return ReadinessError
+		}
+		return ReadinessOK
+	}
+	r := Readiness{Database: check(u.repo.Ping(ctx))}
+	_, _, rsErr := u.km.GetActiveSigner(ctx, utils.AlgRS256)
+	r.RS256Key = check(rsErr)
+	_, _, esErr := u.km.GetActiveSigner(ctx, utils.AlgES256)
+	r.ES256Key = check(esErr)
+	r.Ready = r.Database == ReadinessOK && r.RS256Key == ReadinessOK && r.ES256Key == ReadinessOK
+	return r
 }
 
 func (u *healthUseCase) GetHealthSummary(ctx context.Context) (*model.HealthSummary, error) {

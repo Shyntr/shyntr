@@ -85,6 +85,7 @@ func SetupRouter(
 
 	// Public Routes
 	public.GET("/health", healthHandler.Check)
+	public.GET("/ready", healthHandler.Ready)
 
 	// Discovery & JWKS
 	public.GET("/.well-known/openid-configuration", oauthHandler.Discover)
@@ -183,6 +184,7 @@ func SetupRouter(
 	}))
 
 	admin.GET("/health", healthHandler.Check)
+	admin.GET("/ready", healthHandler.Ready)
 
 	adminGroup := admin.Group("/admin")
 	{

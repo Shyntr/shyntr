@@ -38,6 +38,9 @@ const (
 	TAPJTIReplayed      TAPReason = "TAP_JTI_REPLAYED"
 	TAPSubjectRefused   TAPReason = "TAP_SUBJECT_REFUSED"
 	TAPTypRefused       TAPReason = "TAP_TYP_REFUSED"
+	// TAPReplayStoreUnavailable: the replay store could not be read or written. The
+	// assertion is refused (fail-closed), but it is not recorded as a replay.
+	TAPReplayStoreUnavailable TAPReason = "TAP_REPLAY_STORE_UNAVAILABLE"
 )
 
 // tapReservedClaims can never be passthrough claims: they are either set by

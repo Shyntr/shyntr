@@ -48,6 +48,12 @@ const (
 	ExchangeReasonTAPJTIReplayed      = ExchangeReason(TAPJTIReplayed)
 	ExchangeReasonTAPSubjectRefused   = ExchangeReason(TAPSubjectRefused)
 	ExchangeReasonTAPTypRefused       = ExchangeReason(TAPTypRefused)
+
+	ExchangeReasonTAPReplayStoreUnavailable = ExchangeReason(TAPReplayStoreUnavailable)
+
+	// ExchangeReasonRateLimited: the authenticated client exceeded the token-endpoint
+	// limit (S7b); the request was not evaluated further.
+	ExchangeReasonRateLimited ExchangeReason = "RATE_LIMITED"
 )
 
 var exchangeReasons = map[ExchangeReason]struct{}{
@@ -62,6 +68,7 @@ var exchangeReasons = map[ExchangeReason]struct{}{
 	ExchangeReasonTAPIssuerMismatch: {}, ExchangeReasonTAPAudienceMismatch: {}, ExchangeReasonTAPExpired: {},
 	ExchangeReasonTAPTooOld: {}, ExchangeReasonTAPNotYetValid: {}, ExchangeReasonTAPJTIMissing: {},
 	ExchangeReasonTAPJTIReplayed: {}, ExchangeReasonTAPSubjectRefused: {}, ExchangeReasonTAPTypRefused: {},
+	ExchangeReasonTAPReplayStoreUnavailable: {}, ExchangeReasonRateLimited: {},
 }
 
 // IsValid reports whether r belongs to the closed vocabulary.

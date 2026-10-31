@@ -11,8 +11,8 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-// TAPClockSkew is the fixed tolerance applied to exp, nbf and iat. Making it
-// configurable is S7.
+// TAPClockSkew is the default tolerance applied to exp, nbf and iat when
+// TAPVerifier.ClockSkew is not set (CLOCK_SKEW, S7b).
 const TAPClockSkew = 60 * time.Second
 
 // tapAllowedAlgorithms is the closed set of signature algorithms a trusted asserting
@@ -66,6 +66,15 @@ type TAPVerifierInput struct {
 type TAPVerifier struct {
 	JTIs TAPJTIStore
 	Now  func() time.Time
+	// ClockSkew is the tolerance applied to exp, nbf and iat; zero means TAPClockSkew.
+	ClockSkew time.Duration
+}
+
+func (v *TAPVerifier) skew() time.Duration {
+	if v.ClockSkew > 0 {
+		return v.ClockSkew
+	}
+	return TAPClockSkew
 }
 
 func (v *TAPVerifier) now() time.Time {
@@ -123,7 +132,7 @@ func (v *TAPVerifier) Verify(ctx context.Context, raw string, in TAPVerifierInpu
 	if !ok {
 		return nil, &TAPError{Reason: model.TAPExpired, Hint: "The assertion must carry an 'exp' claim."}
 	}
-	if !now.Before(exp.Add(TAPClockSkew)) {
+	if !now.Before(exp.Add(v.skew())) {
 		return nil, &TAPError{Reason: model.TAPExpired, Hint: "The assertion has expired."}
 	}
 
@@ -135,14 +144,14 @@ func (v *TAPVerifier) Verify(ctx context.Context, raw string, in TAPVerifierInpu
 	if err != nil {
 		maxAge = model.TAPDefaultMaxAssertionAge
 	}
-	if iat.After(now.Add(TAPClockSkew)) {
+	if iat.After(now.Add(v.skew())) {
 		return nil, &TAPError{Reason: model.TAPNotYetValid, Hint: "The assertion 'iat' is in the future."}
 	}
-	if now.Sub(iat) > maxAge+TAPClockSkew {
+	if now.Sub(iat) > maxAge+v.skew() {
 		return nil, &TAPError{Reason: model.TAPTooOld, Hint: "The assertion is older than the client's maximum assertion age."}
 	}
 
-	if nbf, present := numericDate(claims["nbf"]); present && nbf.After(now.Add(TAPClockSkew)) {
+	if nbf, present := numericDate(claims["nbf"]); present && nbf.After(now.Add(v.skew())) {
 		return nil, &TAPError{Reason: model.TAPNotYetValid, Hint: "The assertion is not yet valid ('nbf')."}
 	}
 
@@ -157,15 +166,23 @@ func (v *TAPVerifier) Verify(ctx context.Context, raw string, in TAPVerifierInpu
 	}
 
 	// Replay check last, so a refused assertion never consumes its jti.
+	// Fail-closed either way; the reason tells a store outage from a replay so the
+	// exchange audit does not record an outage as an attack.
 	seen, err := v.JTIs.Exists(ctx, in.ClientID, jti)
 	if err != nil {
-		return nil, &TAPError{Reason: model.TAPJTIReplayed, Hint: "The assertion replay store is unavailable."}
+		return nil, &TAPError{Reason: model.TAPReplayStoreUnavailable, Hint: "The assertion could not be checked for replay; try again later."}
 	}
 	if seen {
 		return nil, &TAPError{Reason: model.TAPJTIReplayed, Hint: "The assertion 'jti' has already been used."}
 	}
 	if err := v.JTIs.Save(ctx, in.ClientID, jti, exp); err != nil {
-		return nil, &TAPError{Reason: model.TAPJTIReplayed, Hint: "The assertion 'jti' could not be recorded."}
+		// The store refuses a second save of the same scoped jti, so a failed save
+		// after a negative Exists is either a concurrent replay or an outage. Ask
+		// again: a jti that is now present was used by the other request.
+		if seenNow, existsErr := v.JTIs.Exists(ctx, in.ClientID, jti); existsErr == nil && seenNow {
+			return nil, &TAPError{Reason: model.TAPJTIReplayed, Hint: "The assertion 'jti' has already been used."}
+		}
+		return nil, &TAPError{Reason: model.TAPReplayStoreUnavailable, Hint: "The assertion could not be checked for replay; try again later."}
 	}
 
 	out := &TAPAssertion{Subject: sub, ExpiresAt: exp, Scopes: ScopesFromClaims(claims), Passthrough: map[string]interface{}{}}
