@@ -948,12 +948,14 @@ func (h *OAuth2Handler) Jwks(c *gin.Context) {
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 }
 
-// defaultJWKSMaxAge applies when JWKS_CACHE_MAX_AGE is unset (zero).
+// defaultJWKSMaxAge applies only when the handler has no configuration. LoadConfig
+// supplies the same default for an unset JWKS_CACHE_MAX_AGE, so a configured value,
+// zero included (consumers revalidate on every use), is always honoured.
 const defaultJWKSMaxAge = 5 * time.Minute
 
 func (h *OAuth2Handler) jwksMaxAgeSeconds() int {
 	maxAge := defaultJWKSMaxAge
-	if h.Config != nil && h.Config.JWKSCacheMaxAge > 0 {
+	if h.Config != nil {
 		maxAge = h.Config.JWKSCacheMaxAge
 	}
 	return int(maxAge / time.Second)
