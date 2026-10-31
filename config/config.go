@@ -36,8 +36,13 @@ type Config struct {
 	// client (tenant-scoped). RPS 0 disables the limiter.
 	TokenRateLimitRPS   float64 `mapstructure:"TOKEN_RATE_LIMIT_RPS"`
 	TokenRateLimitBurst int     `mapstructure:"TOKEN_RATE_LIMIT_BURST"`
-	// TokenAuthFailureRPS and TokenAuthFailureBurst bound failed client
-	// authentication on /oauth2/token per (tenant, claimed client id); 0 disables.
+	// TokenAuthFailureRPS and TokenAuthFailureBurst bound failed shared-secret client
+	// authentication (HTTP Basic or client_secret in the body) on /oauth2/token per
+	// (tenant, claimed client id); 0 disables. Client assertions (private_key_jwt)
+	// are neither checked nor counted. Trade-off for secret clients: the key is the
+	// claimed id, checked before authentication, so an attacker who knows a
+	// confidential client's id can delay that client by up to burst/rps seconds per
+	// window. A per-IP or per-(IP, client) key is the follow-up (out of scope).
 	TokenAuthFailureRPS   float64 `mapstructure:"TOKEN_AUTH_FAILURE_RPS"`
 	TokenAuthFailureBurst int     `mapstructure:"TOKEN_AUTH_FAILURE_BURST"`
 	// JWKSCacheMaxAge is the Cache-Control max-age of the JWKS document.

@@ -48,10 +48,11 @@ type OAuth2Handler struct {
 	// TokenLimiter bounds /oauth2/token per (tenant, authenticated client) (S7b).
 	// Disabled when TOKEN_RATE_LIMIT_RPS is 0.
 	TokenLimiter *ratelimit.Limiter
-	// TokenAuthFailureLimiter bounds failed client authentication on /oauth2/token
-	// per (tenant, claimed client id) (S7b-2). A token is reserved before fosite
-	// authenticates and refunded unless fosite returns invalid_client, so only
-	// failures spend it. Disabled when TOKEN_AUTH_FAILURE_RPS is 0.
+	// TokenAuthFailureLimiter bounds failed shared-secret client authentication on
+	// /oauth2/token per (tenant, claimed client id) (S7b-2). A token is reserved
+	// before fosite authenticates and refunded unless fosite returns invalid_client,
+	// so only failures spend it. Client assertions are exempt. Disabled when
+	// TOKEN_AUTH_FAILURE_RPS is 0.
 	TokenAuthFailureLimiter *ratelimit.Limiter
 }
 
@@ -474,15 +475,18 @@ func (h *OAuth2Handler) Token(c *gin.Context) {
 	fositeEngine := h.Provider.GetFosite(tenantID)
 	ctx := context.WithValue(c.Request.Context(), consts.ContextKeyTenantID, tenantID)
 	ctx = context.WithValue(ctx, consts.ContextKeyTenantRoute, c.Param(consts.ContextKeyTenantID) != "")
-	// Failed-authentication limit (S7b-2). The key is the client id the request
-	// claims; it is never trusted, only counted. A token is reserved atomically
-	// before fosite authenticates, so concurrent guesses cannot all pass a check
-	// before any failure is counted; it is refunded below unless the outcome is
-	// invalid_client. Concurrent authentications in flight for one claimed id are
-	// therefore bounded by its remaining failure budget.
+	// Failed-authentication limit (S7b-2). It applies only to requests that
+	// authenticate with a shared secret (HTTP Basic or client_secret in the body):
+	// there is a secret to guess, and the limit trades a bounded delay for the named
+	// client against unbounded guessing. A client assertion (private_key_jwt) has
+	// nothing to guess, so it is neither checked nor counted and cannot be locked out
+	// this way. The key is the claimed client id, never trusted, only counted. A
+	// token is reserved atomically before fosite authenticates, so concurrent guesses
+	// cannot all pass before any failure is counted, and it is refunded below unless
+	// the outcome is invalid_client.
 	failureKey := ""
-	if h.TokenAuthFailureLimiter.Enabled() {
-		failureKey = tenantID + "\x00" + claimedTokenClientID(c.Request)
+	if claimed, ok := sharedSecretClientID(c.Request); ok && h.TokenAuthFailureLimiter.Enabled() {
+		failureKey = tenantID + "\x00" + claimed
 		if reserved, wait := h.TokenAuthFailureLimiter.Allow(failureKey); !reserved {
 			logger.FromGin(c).Warn("Token endpoint failed-authentication limit exceeded", zap.String(consts.ContextKeyTenantID, tenantID))
 			if exchange := newExchangeAttempt(c.Request, tenantID); exchange != nil {
@@ -568,60 +572,40 @@ func writeSlowDown(c *gin.Context, wait time.Duration, description string) {
 	payload.WriteOAuth2Error(c, http.StatusTooManyRequests, "slow_down", description, nil)
 }
 
-// claimedTokenClientID is the client id a token request names, in the order fosite
-// authenticates: a client assertion (client_id, else the assertion's unverified
-// "sub"), HTTP Basic (the URL-decoded username, RFC 6749 §2.3.1), then the
-// client_id parameter. It only keys the failed-authentication limit and is never
-// trusted. The form is parsed here with fosite's own limit.
-func claimedTokenClientID(r *http.Request) string {
+// sharedSecretClientID returns the client id a token request claims when it
+// authenticates with a shared secret, in the order fosite reads it: the
+// URL-decoded HTTP Basic username (RFC 6749 §2.3.1), else client_id when the body
+// carries client_secret. A request with client_assertion_type authenticates by
+// assertion (fosite does not read a secret then) and is reported as not using a
+// shared secret, as is a request with no credential. The id only keys the
+// failed-authentication limit and is never trusted. The form is parsed with
+// fosite's own limit.
+func sharedSecretClientID(r *http.Request) (string, bool) {
 	if err := r.ParseMultipartForm(1 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
-		return ""
+		return "", false
+	}
+	if r.PostForm.Get("client_assertion_type") != "" {
+		return "", false
 	}
 	id := ""
-	switch {
-	case r.PostForm.Get("client_assertion_type") != "":
+	if user, _, ok := r.BasicAuth(); ok {
+		if decoded, err := url.QueryUnescape(user); err == nil {
+			user = decoded
+		}
+		id = user
+	} else if r.PostForm.Get("client_secret") != "" {
 		id = r.PostForm.Get("client_id")
-		if id == "" {
-			id = unverifiedAssertionSubject(r.PostForm.Get("client_assertion"))
-		}
-	default:
-		if user, _, ok := r.BasicAuth(); ok {
-			if decoded, err := url.QueryUnescape(user); err == nil {
-				user = decoded
-			}
-			id = user
-		} else {
-			id = r.PostForm.Get("client_id")
-		}
+	} else {
+		return "", false
 	}
 	if len(id) > maxClaimedClientID {
 		id = id[:maxClaimedClientID]
 	}
-	return id
+	return id, true
 }
 
 // maxClaimedClientID bounds a limiter key built from client input.
 const maxClaimedClientID = 255
-
-// unverifiedAssertionSubject reads "sub" from a JWT without verifying it. The value
-// is used only as a limiter key.
-func unverifiedAssertionSubject(assertion string) string {
-	parts := strings.Split(assertion, ".")
-	if len(parts) != 3 || len(parts[1]) > 8192 {
-		return ""
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Subject string `json:"sub"`
-	}
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		return ""
-	}
-	return claims.Subject
-}
 
 // Logout godoc
 // @Summary OpenID Connect RP-Initiated Logout
