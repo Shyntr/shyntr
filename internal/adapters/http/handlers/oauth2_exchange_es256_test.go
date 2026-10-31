@@ -109,7 +109,7 @@ func TestOIDCE2E_CoreFlow_Exchange_ES256_IssuedTokenSignedByECKey(t *testing.T) 
 
 	// The exchanged token is ES256, its kid names the EC entry, and that entry verifies it.
 	tok := requireKidResolvesAndVerifies(t, jwks, issued)
-	assert.Equal(t, jose.ES256, tok.Headers[0].Algorithm)
+	assert.Equal(t, string(jose.ES256), tok.Headers[0].Algorithm)
 	assert.Equal(t, "at+jwt", tok.Headers[0].ExtraHeaders[jose.HeaderType])
 	entry := jwks.Key(tok.Headers[0].KeyID)[0]
 	assert.Equal(t, "ES256", entry.Algorithm)
@@ -123,9 +123,9 @@ func TestOIDCE2E_CoreFlow_Exchange_ES256_IssuedTokenSignedByECKey(t *testing.T) 
 
 	// The subject token and the ID token stay RS256 on the RSA key.
 	subj := requireKidResolvesAndVerifies(t, jwks, subjectToken)
-	assert.Equal(t, jose.RS256, subj.Headers[0].Algorithm)
+	assert.Equal(t, string(jose.RS256), subj.Headers[0].Algorithm)
 	idTok := requireKidResolvesAndVerifies(t, jwks, idToken)
-	assert.Equal(t, jose.RS256, idTok.Headers[0].Algorithm)
+	assert.Equal(t, string(jose.RS256), idTok.Headers[0].Algorithm)
 	assert.NotEqual(t, tok.Headers[0].KeyID, idTok.Headers[0].KeyID)
 
 	// Claims are the delegation shape of #65, unchanged by the algorithm.
@@ -159,7 +159,7 @@ func TestOIDCE2E_CoreFlow_Exchange_ES256_ReExchangesAndIntrospects(t *testing.T)
 	rec, body := postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(subjectToken, exchangeAudienceA))
 	require.Equal(t, http.StatusOK, rec.Code, "body: %v", body)
 	firstHop := body["access_token"].(string)
-	require.Equal(t, jose.ES256, parseAnyAlg(t, firstHop).Headers[0].Algorithm)
+	require.Equal(t, string(jose.ES256), parseAnyAlg(t, firstHop).Headers[0].Algorithm)
 
 	// The ES256 token introspects as active (RS256 verifier path, ring lookup by kid).
 	code, intro := introspect(t, env, "exchange-a", firstHop)
@@ -172,7 +172,7 @@ func TestOIDCE2E_CoreFlow_Exchange_ES256_ReExchangesAndIntrospects(t *testing.T)
 	require.Equal(t, http.StatusOK, rec.Code, "body: %v", body)
 	secondHop := body["access_token"].(string)
 	tok := requireKidResolvesAndVerifies(t, fetchTenantJWKS(t, env, "tenant-a"), secondHop)
-	assert.Equal(t, jose.ES256, tok.Headers[0].Algorithm)
+	assert.Equal(t, string(jose.ES256), tok.Headers[0].Algorithm)
 
 	claims := decodeIssued(t, env, secondHop)
 	assert.Equal(t, "alice", claims["sub"])
@@ -239,7 +239,7 @@ func TestOIDCE2E_CoreFlow_Exchange_ES256_ExchangedTokenSurvivesECRotation(t *tes
 	require.Equal(t, http.StatusOK, rec.Code, "body: %v", body)
 	secondHop := requireKidResolvesAndVerifies(t, jwks, body["access_token"].(string))
 	assert.Equal(t, newKid, secondHop.Headers[0].KeyID, "new exchanges are signed by the promoted EC key")
-	assert.Equal(t, jose.ES256, secondHop.Headers[0].Algorithm)
+	assert.Equal(t, string(jose.ES256), secondHop.Headers[0].Algorithm)
 }
 
 func TestOIDCE2E_CoreFlow_Exchange_ES256_RefusesUnknownKidAndAlgKeyMismatch(t *testing.T) {
