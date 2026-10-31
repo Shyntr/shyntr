@@ -34,6 +34,12 @@ jobs:
       - name: Start postgres and Shyntr
         run: docker compose up -d --build --wait --wait-timeout 300 shyntr
 
+      - name: Ready, and the JWKS is complete before any exchange
+        run: |
+          curl -fsS http://localhost:7496/ready | tee /dev/stderr | jq -e '.status == "ready"'
+          curl -fsS http://localhost:7496/t/conformance/.well-known/jwks.json \
+            | jq -e '[.keys[] | select(.use == "sig") | .kty] | (index("RSA") != null) and (index("EC") != null)'
+
       - name: Seed clients through the CLI
         run: docker compose run --rm seed
 

@@ -21,7 +21,8 @@ What each step does:
   test client's private EC P-256 JWK. It also renders `seed/*.json` from
   `seed/*.json.tmpl` with the client's **public** JWKS. Compose then starts
   postgres and Shyntr. Only the public port is published, on `127.0.0.1:7496`.
-  The admin port is never published.
+  The admin port is never published. `--wait` waits for `/ready`, which returns
+  200 once the database answers and both signing keys (RS256, ES256) are loaded.
 - **seed**: runs `shyntr seed-client --file` for every `seed/*.json` against the
   same database. It is idempotent; re-running updates the client to the same
   state.

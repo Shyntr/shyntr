@@ -58,6 +58,7 @@ type oidcE2EEnv struct {
 	keyMgr  utils2.KeyManager
 	state   security.FederationStateProvider
 	saml    usecase.SamlBuilderUseCase
+	oauth   *handlers.OAuth2Handler
 }
 
 func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
@@ -225,7 +226,7 @@ func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 	cfg.ExternalLoginURL = cfg.BaseIssuerURL + "/admin/login"
 	cfg.ExternalConsentURL = cfg.BaseIssuerURL + "/admin/consent"
 
-	return &oidcE2EEnv{db: db, router: r, baseURL: cfg.BaseIssuerURL, cfg: cfg, keyMgr: keyMgr, state: stateProvider, saml: samlBuilderUseCase}
+	return &oidcE2EEnv{db: db, router: r, baseURL: cfg.BaseIssuerURL, cfg: cfg, keyMgr: keyMgr, state: stateProvider, saml: samlBuilderUseCase, oauth: oauthHandler}
 }
 
 func parseLocationQuery(t *testing.T, loc string) url.Values {

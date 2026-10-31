@@ -302,8 +302,9 @@ func TestConformance_DiscoveryAdvertisesExchangeAndES256(t *testing.T) {
 
 func TestConformance_JWKSPublishesOneRSAAndOneECSigningKey(t *testing.T) {
 	f := setup(t)
-	// The EC signing key is created on the first exchange; issue one so the check
-	// does not depend on another test having run first.
+	// Since S7b the EC key is created at startup (the CI workflow asserts that on a
+	// fresh deployment before any exchange). Issuing a token here keeps this check
+	// valid against deployments that predate it.
 	f.issue(t)
 
 	var rsaKeys, ecKeys int

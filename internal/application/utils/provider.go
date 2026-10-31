@@ -28,6 +28,7 @@ type Provider struct {
 	clientRepo   port.OAuth2ClientRepository
 	jtiRepo      port.BlacklistedJTIRepository
 	jwksCache    *JWKSCache
+	clockSkew    time.Duration
 	tenantFosite sync.Map
 }
 
@@ -38,6 +39,12 @@ type ProviderOption func(*Provider)
 // trusted-asserting-party assertions. A default cache is created when unset.
 func WithJWKSCache(cache *JWKSCache) ProviderOption {
 	return func(p *Provider) { p.jwksCache = cache }
+}
+
+// WithClockSkew sets the tolerance the trusted-asserting-party verifier applies to
+// exp, nbf and iat (CLOCK_SKEW). Zero keeps the verifier's default.
+func WithClockSkew(d time.Duration) ProviderOption {
+	return func(p *Provider) { p.clockSkew = d }
 }
 
 func NewProvider(db *gorm.DB, baseConfig *fosite.Config, km KeyManager, clientRepo port.OAuth2ClientRepository, jtiRepo port.BlacklistedJTIRepository, opts ...ProviderOption) *Provider {
@@ -152,7 +159,7 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 			Signer:        signer,
 			AccessTokens:  exchangeStrategy,
 			IsTenantRoute: tokenexchange.IsTenantRouteFromContext(consts.ContextKeyTenantRoute),
-			TAP:           &security.TAPVerifier{JTIs: tapJTIStore{repo: p.jtiRepo}},
+			TAP:           &security.TAPVerifier{JTIs: tapJTIStore{repo: p.jtiRepo}, ClockSkew: p.clockSkew},
 			RemoteKeys:    p.jwksCache,
 		}),
 	)

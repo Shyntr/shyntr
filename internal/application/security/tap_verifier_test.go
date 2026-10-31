@@ -33,6 +33,10 @@ func (f fakeKeys) SigningKeySet(context.Context) (*jose.JSONWebKeySet, error) { 
 type fakeJTIs struct {
 	seen map[string]time.Time
 	fail bool
+	// saveFails makes Save fail; raceOnSave also records the jti first, as a
+	// concurrent request that won the race would have.
+	saveFails  bool
+	raceOnSave bool
 }
 
 func newFakeJTIs() *fakeJTIs { return &fakeJTIs{seen: map[string]time.Time{}} }
@@ -47,6 +51,13 @@ func (f *fakeJTIs) Exists(_ context.Context, _ string, jti string) (bool, error)
 
 func (f *fakeJTIs) Save(_ context.Context, _ string, jti string, exp time.Time) error {
 	if f.fail {
+		return errors.New("store down")
+	}
+	if f.saveFails {
+		if f.raceOnSave {
+			f.seen[jti] = exp
+			return errors.New("duplicate key")
+		}
 		return errors.New("store down")
 	}
 	f.seen[jti] = exp
@@ -277,7 +288,11 @@ func TestTAPVerifier_Refusals(t *testing.T) {
 		{"replay store unavailable", func(f *tapFixture) (string, security.TAPVerifierInput) {
 			f.jtis.fail = true
 			return f.sign(t, jose.ES256, f.ecKey, "ec-1", f.baseClaims(), nil), f.input()
-		}, model.TAPJTIReplayed},
+		}, model.TAPReplayStoreUnavailable},
+		{"replay store refuses the write", func(f *tapFixture) (string, security.TAPVerifierInput) {
+			f.jtis.saveFails = true
+			return f.sign(t, jose.ES256, f.ecKey, "ec-1", f.baseClaims(), nil), f.input()
+		}, model.TAPReplayStoreUnavailable},
 	}
 
 	for _, tc := range cases {
@@ -334,4 +349,43 @@ func TestTAPPolicy_Validate(t *testing.T) {
 	assert.True(t, ok.SubjectAllowed("svc-payments"))
 	assert.False(t, ok.SubjectAllowed("alice"))
 	assert.True(t, (&model.TAPPolicy{AllowedSubjectPatterns: []string{"spiffe://td/ns/*"}}).SubjectAllowed("spiffe://td/ns/payments/sa"), "'*' spans '/' in identifiers")
+}
+
+// TestTAPVerifier_ConcurrentReplayIsAReplayNotAnOutage: the store refuses a second
+// save of the same scoped jti. When that happens after a negative Exists, another
+// request used the jti in between: TAP_JTI_REPLAYED, not an outage.
+func TestTAPVerifier_ConcurrentReplayIsAReplayNotAnOutage(t *testing.T) {
+	f := newTAPFixture(t)
+	f.jtis.saveFails = true
+	f.jtis.raceOnSave = true
+	_, err := f.verify.Verify(context.Background(), f.sign(t, jose.ES256, f.ecKey, "ec-1", f.baseClaims(), nil), f.input())
+	requireReason(t, err, model.TAPJTIReplayed)
+}
+
+// TestTAPVerifier_ClockSkewIsConfigurable: CLOCK_SKEW (S7b) replaces the constant.
+// An assertion that expired 30 s ago is inside the default 60 s tolerance and
+// outside a configured 10 s one.
+func TestTAPVerifier_ClockSkewIsConfigurable(t *testing.T) {
+	claims := func(f *tapFixture) map[string]interface{} {
+		c := f.baseClaims()
+		c["iat"] = f.now.Add(-2 * time.Minute).Unix()
+		c["exp"] = f.now.Add(-30 * time.Second).Unix()
+		return c
+	}
+
+	f := newTAPFixture(t)
+	_, err := f.verify.Verify(context.Background(), f.sign(t, jose.ES256, f.ecKey, "ec-1", claims(f), nil), f.input())
+	require.NoError(t, err, "within the default 60 s skew")
+
+	f = newTAPFixture(t)
+	f.verify.ClockSkew = 10 * time.Second
+	_, err = f.verify.Verify(context.Background(), f.sign(t, jose.ES256, f.ecKey, "ec-1", claims(f), nil), f.input())
+	requireReason(t, err, model.TAPExpired)
+
+	f = newTAPFixture(t)
+	f.verify.ClockSkew = 10 * time.Second
+	c := f.baseClaims()
+	c["iat"] = f.now.Add(30 * time.Second).Unix()
+	_, err = f.verify.Verify(context.Background(), f.sign(t, jose.ES256, f.ecKey, "ec-1", c, nil), f.input())
+	requireReason(t, err, model.TAPNotYetValid)
 }

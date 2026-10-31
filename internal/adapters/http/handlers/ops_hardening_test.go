@@ -1,0 +1,129 @@
+package handlers_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/Shyntr/shyntr/internal/adapters/http/handlers"
+	"github.com/Shyntr/shyntr/internal/adapters/http/ratelimit"
+	"github.com/Shyntr/shyntr/internal/adapters/iam/tokenexchange"
+	"github.com/Shyntr/shyntr/internal/adapters/persistence/models"
+	"github.com/Shyntr/shyntr/internal/application/usecase"
+	"github.com/Shyntr/shyntr/internal/domain/model"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Slice S7b-1: runtime hardening.
+
+type fakeReadiness struct {
+	usecase.HealthUseCase
+	r usecase.Readiness
+}
+
+func (f fakeReadiness) CheckReadiness(context.Context) usecase.Readiness { return f.r }
+
+func TestReady_ReportsReadinessWithoutDetails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for name, tc := range map[string]struct {
+		r          usecase.Readiness
+		wantStatus int
+		wantBody   string
+	}{
+		"ready":     {usecase.Readiness{Ready: true, Database: "ok", RS256Key: "ok", ES256Key: "ok"}, http.StatusOK, "ready"},
+		"db down":   {usecase.Readiness{Database: "error", RS256Key: "ok", ES256Key: "ok"}, http.StatusServiceUnavailable, "not_ready"},
+		"no ec key": {usecase.Readiness{Database: "ok", RS256Key: "ok", ES256Key: "error"}, http.StatusServiceUnavailable, "not_ready"},
+	} {
+		r := gin.New()
+		r.GET("/ready", handlers.NewHealthHandler(fakeReadiness{r: tc.r}).Ready)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+		assert.Equal(t, tc.wantStatus, rec.Code, name)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), name)
+		var body struct {
+			Status string            `json:"status"`
+			Checks map[string]string `json:"checks"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), name)
+		assert.Equal(t, tc.wantBody, body.Status, name)
+		assert.Equal(t, map[string]string{
+			"database": tc.r.Database, "rs256_signing_key": tc.r.RS256Key, "es256_signing_key": tc.r.ES256Key,
+		}, body.Checks, name)
+	}
+}
+
+func TestOIDCE2E_CoreFlow_JWKSIsCacheableAndRevalidates(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+
+	first := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/.well-known/jwks.json", nil, nil)
+	require.Equal(t, http.StatusOK, first.Code)
+	etag := first.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+	assert.Equal(t, "public, max-age=300", first.Header().Get("Cache-Control"), "default max-age is 5 minutes")
+
+	again := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/.well-known/jwks.json", nil, nil)
+	assert.Equal(t, etag, again.Header().Get("ETag"), "same key set, same ETag")
+
+	notModified := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/.well-known/jwks.json", nil, map[string]string{"If-None-Match": etag})
+	assert.Equal(t, http.StatusNotModified, notModified.Code)
+	assert.Empty(t, notModified.Body.Bytes())
+	assert.Equal(t, etag, notModified.Header().Get("ETag"))
+
+	rotateSigningKey(t, env)
+	rotated := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/.well-known/jwks.json", nil, map[string]string{"If-None-Match": etag})
+	require.Equal(t, http.StatusOK, rotated.Code, "a new key changes the document, so the old ETag no longer matches")
+	assert.NotEqual(t, etag, rotated.Header().Get("ETag"))
+
+	env.cfg.JWKSCacheMaxAge = 90_000_000_000 // 90s
+	custom := serveRequest(t, env.router, http.MethodGet, "/t/tenant-a/.well-known/jwks.json", nil, nil)
+	assert.Equal(t, "public, max-age=90", custom.Header().Get("Cache-Control"))
+}
+
+func TestOIDCE2E_CoreFlow_TokenEndpointLimitsPerAuthenticatedClient(t *testing.T) {
+	env := setupOIDCE2EEnv(t)
+	createExchangeClient(t, env, "tenant-a", "exchange-a",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	createExchangeClient(t, env, "tenant-a", "exchange-b",
+		[]string{tokenexchange.GrantType}, []string{"openid", "profile"}, []string{exchangeAudienceA}, "")
+	env.oauth.TokenLimiter = ratelimit.New(0.001, 2) // two requests, then effectively none
+
+	_, subjectToken, _ := mintTenantAToken(t, env)
+
+	// Failed authentications name exchange-a but are not exchange-a: they must not
+	// spend its budget.
+	for i := 0; i < 5; i++ {
+		rec, _ := postExchangeWithBasic(t, env, "/t/tenant-a/oauth2/token", "exchange-a", "wrong-secret-0123456789", exchangeForm(subjectToken, exchangeAudienceA))
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+	}
+
+	for i := 0; i < 2; i++ {
+		rec, body := postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(subjectToken, exchangeAudienceA))
+		require.Equal(t, http.StatusOK, rec.Code, "within the burst (%d): %v", i, body)
+	}
+
+	before := exchangeAuditIDs(t, env)
+	rec, body := postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-a", exchangeForm(subjectToken, exchangeAudienceA))
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "body: %v", body)
+	assert.Equal(t, "slow_down", body["error"])
+	retryAfter, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, retryAfter, 1)
+	assert.Nil(t, body["access_token"])
+
+	row := requireOneNewExchangeAuditRow(t, env, before)
+	assert.Equal(t, string(model.ExchangeReasonRateLimited), row.Reason)
+	assert.Equal(t, "exchange-a", row.ClientID)
+
+	rec, body = postTokenExchange(t, env, "/t/tenant-a/oauth2/token", "exchange-b", exchangeForm(subjectToken, exchangeAudienceA))
+	assert.Equal(t, http.StatusOK, rec.Code, "another client keeps its own budget: %v", body)
+
+	var count int64
+	require.NoError(t, env.db.Model(&models.TokenExchangeAuditGORM{}).Where("reason = ?", string(model.ExchangeReasonRateLimited)).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+}

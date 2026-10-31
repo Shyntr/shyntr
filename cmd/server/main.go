@@ -1280,9 +1280,14 @@ func runServer() {
 	if _, _, err := keyMgr.GetActivePrivateKey(startupCtx, "enc"); err != nil {
 		logger.Log.Fatal("Failed to seed/load encryption (enc) key", zap.Error(err))
 	}
+	// The ES256 key signs exchanged tokens (S-ALG). Load or create it at startup so
+	// the JWKS is complete before the first exchange and /ready can vouch for it.
+	if _, _, err := keyMgr.GetActiveSigner(startupCtx, utils2.AlgES256); err != nil {
+		logger.Log.Fatal("Failed to seed/load signing (ES256) key", zap.Error(err))
+	}
 
 	// UseCase
-	provider := utils2.NewProvider(db, fositeConfig, keyMgr, clientRepository, jtiRepository)
+	provider := utils2.NewProvider(db, fositeConfig, keyMgr, clientRepository, jtiRepository, utils2.WithClockSkew(cfg.ClockSkew))
 	outboundGuard := security.NewOutboundGuard(policyRepository, cfg.SkipTLSVerify)
 	auth2ClientUseCase := usecase.NewOAuth2ClientUseCase(clientRepository, connectionRepository, tenantRepository, auditLogger, fositeSecretHasher, keyMgr, outboundGuard, cfg)
 	authUseCase := usecase.NewAuthUseCase(requestRepository, auditLogger)
