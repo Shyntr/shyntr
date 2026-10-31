@@ -20,6 +20,8 @@ services:
       context: ../..
       dockerfile: Dockerfile
     image: shyntr-conformance:local
+    # `serve` does not migrate; run migrations first, as quickstart/docker-compose.dev.yml does.
+    command: ["/bin/sh", "-c", "./shyntr migrate && ./shyntr serve"]
     env_file: keys/shyntr.env
     environment:
       PORT: "7496"

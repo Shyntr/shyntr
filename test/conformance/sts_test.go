@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func setup(t *testing.T) *fixture {
 	if path == "" {
 		t.Fatal("SHYNTR_CLIENT_JWK must point at the client's private JWK (quickstart/conformance/keys/client.jwk.json)")
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(resolve(path))
 	if err != nil {
 		t.Fatalf("read client JWK: %v", err)
 	}
@@ -80,6 +81,32 @@ func setup(t *testing.T) *fixture {
 		clientID: env("SHYNTR_CLIENT_ID", "sts-conformance-agent"),
 		key:      key,
 		http:     &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+// resolve reads a relative path as relative to the module root when it does not
+// exist from the working directory: `go test` runs inside the package directory,
+// while the README and CI name the key relative to the repository root.
+func resolve(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return filepath.Join(dir, path)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return path
+		}
+		dir = parent
 	}
 }
 
@@ -380,17 +407,47 @@ func TestConformance_RS256ClientAssertionRefused(t *testing.T) {
 	requireError(t, f.post(t, f.tokenURL(), form), http.StatusUnauthorized, "invalid_client")
 }
 
+// TestConformance_IssuedTokenIntrospectsActive: the same client introspects the
+// token it received. fosite's RFC 7662 endpoint authenticates the caller by HTTP
+// Basic (client secret) or by a Bearer access token, not by private_key_jwt; a
+// WORKLOAD client has no secret, so it presents an access token from its own
+// client_credentials grant (RFC 7662 §2.1 allows either).
 func TestConformance_IssuedTokenIntrospectsActive(t *testing.T) {
 	f := setup(t)
 	token, _ := f.issue(t)
 
+	cc := url.Values{}
+	cc.Set("grant_type", "client_credentials")
+	cc.Set("client_id", f.clientID)
+	cc.Set("client_assertion_type", clientAssertionJWT)
+	cc.Set("client_assertion", f.clientAssertion(t))
+	ccResp := f.post(t, f.tokenURL(), cc)
+	callerToken, _ := ccResp.body["access_token"].(string)
+	if ccResp.status != http.StatusOK || callerToken == "" {
+		t.Fatalf("client_credentials for the introspecting client: want 200, got %d %v", ccResp.status, ccResp.body)
+	}
+
 	form := url.Values{}
 	form.Set("token", token)
-	form.Set("client_id", f.clientID)
-	form.Set("client_assertion_type", clientAssertionJWT)
-	form.Set("client_assertion", f.clientAssertion(t))
-	r := f.post(t, f.tenantURL("/oauth2/introspect"), form)
-	if r.status != http.StatusOK || r.body["active"] != true {
-		t.Fatalf("introspection: want 200 active=true, got %d %v", r.status, r.body)
+	req, err := http.NewRequest(http.MethodPost, f.tenantURL("/oauth2/introspect"), strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+callerToken)
+	resp, err := f.http.Do(req)
+	if err != nil {
+		t.Fatalf("introspect: %v", err)
+	}
+	defer resp.Body.Close()
+	body := map[string]interface{}{}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("introspect: response is not JSON: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || body["active"] != true {
+		t.Fatalf("introspection: want 200 active=true, got %d %v", resp.StatusCode, body)
+	}
+	if body["sub"] != "user:alice" {
+		t.Errorf("introspection sub: want user:alice, got %v", body["sub"])
 	}
 }
