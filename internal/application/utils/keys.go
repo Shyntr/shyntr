@@ -70,6 +70,10 @@ type DefaultKeyManager struct {
 	ecRefreshTime  map[string]time.Time
 	cachedVerRing  map[string]stdcrypto.PublicKey
 	verRingRefresh time.Time
+	// verRingGen counts local key writes. A ring refresh publishes its snapshot only
+	// when no write happened while it was reading, so a snapshot fetched before a
+	// write can never be cached as fresh after it.
+	verRingGen uint64
 }
 
 const (
@@ -109,7 +113,13 @@ func NewKeyManager(repo port.CryptoKeyRepository, cfg *config.Config) KeyManager
 // (their callers hold the write lock while refreshing the cache) and call it directly.
 func (km *DefaultKeyManager) invalidateVerificationRing() {
 	km.verRingRefresh = time.Time{}
+	km.verRingGen++
 }
+
+// verRingRefreshAttempts bounds how often a refresh re-reads after racing a local key
+// write. Key writes are rare (first use, rotation, import), so a second read almost
+// always wins; if writes keep racing, the last read is returned uncached.
+const verRingRefreshAttempts = 3
 
 func (km *DefaultKeyManager) loadOrGenerateActiveKey(ctx context.Context, use string) (*model.CryptoKey, error) {
 	dbKey, err := km.repo.GetActiveKeyByAlgorithm(ctx, use, AlgRS256)
@@ -320,28 +330,50 @@ func (km *DefaultKeyManager) GetVerificationKeys(ctx context.Context) (map[strin
 		return ring, nil
 	}
 
+	var fresh map[string]stdcrypto.PublicKey
+	for attempt := 0; attempt < verRingRefreshAttempts; attempt++ {
+		km.mu.RLock()
+		gen := km.verRingGen
+		km.mu.RUnlock()
+
+		loaded, err := km.loadVerificationRing(ctx)
+		if err != nil {
+			return nil, err
+		}
+		fresh = loaded
+
+		km.mu.Lock()
+		if km.verRingGen == gen {
+			km.cachedVerRing = fresh
+			km.verRingRefresh = time.Now()
+			km.mu.Unlock()
+			return fresh, nil
+		}
+		km.mu.Unlock()
+		// A local key write invalidated the ring while this read was in flight; the
+		// snapshot may predate it. Read again rather than caching it.
+	}
+
+	return fresh, nil
+}
+
+func (km *DefaultKeyManager) loadVerificationRing(ctx context.Context) (map[string]stdcrypto.PublicKey, error) {
 	states := []model.KeyState{model.KeyStatePending, model.KeyStateActive, model.KeyStatePassive}
 	dbKeys, err := km.repo.GetKeysByStates(ctx, "sig", states)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve signing keys for verification: %w", err)
 	}
 
-	fresh := make(map[string]stdcrypto.PublicKey, len(dbKeys))
+	ring := make(map[string]stdcrypto.PublicKey, len(dbKeys))
 	for _, dbKey := range dbKeys {
 		signer, err := km.decryptSigner(dbKey)
 		if err != nil {
 			logger.Log.Warn("Skipping unreadable signing key in verification ring", zap.String("kid", dbKey.ID), zap.Error(err))
 			continue
 		}
-		fresh[dbKey.ID] = signer.Public()
+		ring[dbKey.ID] = signer.Public()
 	}
-
-	km.mu.Lock()
-	km.cachedVerRing = fresh
-	km.verRingRefresh = time.Now()
-	km.mu.Unlock()
-
-	return fresh, nil
+	return ring, nil
 }
 
 func (km *DefaultKeyManager) GetDecryptionKeys(ctx context.Context) (map[string]*rsa.PrivateKey, error) {

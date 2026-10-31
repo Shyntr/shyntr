@@ -352,3 +352,50 @@ func TestKeyManager_ImportKeyDemotesOnlyRSA(t *testing.T) {
 	assert.Contains(t, ring, oldKid)
 	assert.Contains(t, ring, ecKid)
 }
+
+// racingKeyRepo runs afterSnapshot once, between reading the signing keys and
+// returning them, to interleave a key write with a verification-ring refresh.
+type racingKeyRepo struct {
+	*memKeyRepo
+	once          sync.Once
+	afterSnapshot func()
+}
+
+func (r *racingKeyRepo) GetKeysByStates(ctx context.Context, use string, states []model.KeyState) ([]*model.CryptoKey, error) {
+	snapshot, err := r.memKeyRepo.GetKeysByStates(ctx, use, states)
+	if use == "sig" && r.afterSnapshot != nil {
+		r.once.Do(r.afterSnapshot)
+	}
+	return snapshot, err
+}
+
+// TestKeyManager_RingRefreshDoesNotCacheSnapshotOlderThanAWrite is the regression test
+// for a refresh racing a local key write: the first exchange creates the EC key while a
+// refresh is reading the RSA-only ring. The refresh must not cache that stale snapshot,
+// or tokens signed by the new EC key are refused for up to the cache TTL.
+func TestKeyManager_RingRefreshDoesNotCacheSnapshotOlderThanAWrite(t *testing.T) {
+	repo := &racingKeyRepo{memKeyRepo: newMemKeyRepo()}
+	_, rsaB64 := seedRSA(t)
+	km := newTestKeyManager(t, repo, func(c *config.Config) { c.RSAPrivateKeyBase64 = rsaB64 })
+	ctx := context.Background()
+
+	_, rsaKid, err := km.GetActivePrivateKey(ctx, "sig")
+	require.NoError(t, err)
+
+	var ecKid string
+	repo.afterSnapshot = func() {
+		_, kid, err := km.GetActiveSigner(ctx, utils.AlgES256)
+		require.NoError(t, err)
+		ecKid = kid
+	}
+
+	ring, err := km.GetVerificationKeys(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, ecKid, "the interleaved write must have happened")
+	assert.Contains(t, ring, rsaKid)
+	assert.Contains(t, ring, ecKid, "the refresh must re-read after a write that raced it")
+
+	cached, err := km.GetVerificationKeys(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, cached, ecKid, "the cached ring must not be the pre-write snapshot")
+}

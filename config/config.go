@@ -86,6 +86,7 @@ func LoadConfig() *Config {
 	mustBind("CORS_ALLOWED_ORIGINS")
 	mustBind("ADMIN_CORS_ALLOWED_ORIGINS")
 	mustBind(consts.EnvRSAPrivateKey)
+	mustBind(consts.EnvECPrivateKey)
 	mustBind("AUTO_KEY_ROTATION_ENABLED")
 	mustBind("EXTERNAL_LOGIN_URL")
 	mustBind("EXTERNAL_CONSENT_URL")
