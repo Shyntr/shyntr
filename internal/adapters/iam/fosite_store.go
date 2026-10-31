@@ -49,8 +49,22 @@ func (s *FositeStore) GetClient(ctx context.Context, id string) (fosite.Client, 
 	return ToFositeClient(clientDomain), nil
 }
 
+// jtiScope is the replay scope for fosite's own JWT checks (client assertions,
+// RFC 7523). fosite passes only ctx and jti, before it has resolved the client, so
+// the scope is the route tenant with an empty client: assertion jtis are unique per
+// tenant. A missing tenant falls back to the unscoped (legacy) namespace, which
+// blocks across all tenants: fail-closed.
+func jtiScope(ctx context.Context) (tenantID, clientID string) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return "", ""
+	}
+	return tenantID, ""
+}
+
 func (s *FositeStore) ClientAssertionJWTValid(ctx context.Context, jti string) error {
-	exists, err := s.jtiRepo.Exists(ctx, jti)
+	tenantID, clientID := jtiScope(ctx)
+	exists, err := s.jtiRepo.Exists(ctx, tenantID, clientID, jti)
 	if err != nil {
 		return err
 	}
@@ -61,7 +75,10 @@ func (s *FositeStore) ClientAssertionJWTValid(ctx context.Context, jti string) e
 }
 
 func (s *FositeStore) SetClientAssertionJWT(ctx context.Context, jti string, exp time.Time) error {
+	tenantID, clientID := jtiScope(ctx)
 	jtiEntity := &model.BlacklistedJTI{
+		TenantID:  tenantID,
+		ClientID:  clientID,
 		JTI:       jti,
 		ExpiresAt: exp,
 	}
@@ -114,12 +131,15 @@ func (s *FositeStore) GetPublicKeyScopes(ctx context.Context, issuer string, sub
 }
 
 func (s *FositeStore) IsJWTUsed(ctx context.Context, jti string) (bool, error) {
-	exists, err := s.jtiRepo.Exists(ctx, jti)
-	return exists, err
+	tenantID, clientID := jtiScope(ctx)
+	return s.jtiRepo.Exists(ctx, tenantID, clientID, jti)
 }
 
 func (s *FositeStore) MarkJWTUsedForTime(ctx context.Context, jti string, exp time.Time) error {
+	tenantID, clientID := jtiScope(ctx)
 	blacklisted := &model.BlacklistedJTI{
+		TenantID:  tenantID,
+		ClientID:  clientID,
 		JTI:       jti,
 		ExpiresAt: exp,
 	}

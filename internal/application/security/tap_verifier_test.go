@@ -37,7 +37,7 @@ type fakeJTIs struct {
 
 func newFakeJTIs() *fakeJTIs { return &fakeJTIs{seen: map[string]time.Time{}} }
 
-func (f *fakeJTIs) Exists(_ context.Context, jti string) (bool, error) {
+func (f *fakeJTIs) Exists(_ context.Context, _ string, jti string) (bool, error) {
 	if f.fail {
 		return false, errors.New("store down")
 	}
@@ -45,7 +45,7 @@ func (f *fakeJTIs) Exists(_ context.Context, jti string) (bool, error) {
 	return ok, nil
 }
 
-func (f *fakeJTIs) Save(_ context.Context, jti string, exp time.Time) error {
+func (f *fakeJTIs) Save(_ context.Context, _ string, jti string, exp time.Time) error {
 	if f.fail {
 		return errors.New("store down")
 	}

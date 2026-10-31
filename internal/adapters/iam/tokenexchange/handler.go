@@ -11,6 +11,7 @@ package tokenexchange
 import (
 	"context"
 	"errors"
+	"github.com/google/uuid"
 	"net/http"
 	"strings"
 	"time"
@@ -118,51 +119,51 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	}
 
 	if h.IsTenantRoute != nil && !h.IsTenantRoute(ctx) {
-		return fosite.ErrUnsupportedGrantType.WithHint("The token-exchange grant is only available on tenant-scoped token endpoints (/t/{tenant_id}/oauth2/token).")
+		return refusal(fosite.ErrUnsupportedGrantType.WithHint("The token-exchange grant is only available on tenant-scoped token endpoints (/t/{tenant_id}/oauth2/token)."), model.ExchangeReasonGlobalRoute)
 	}
 
 	client, ok := requester.GetClient().(ExchangePolicyClient)
 	if !ok {
-		return fosite.ErrServerError.WithHint("The client does not carry a token-exchange policy.")
+		return refusal(fosite.ErrServerError.WithHint("The client does not carry a token-exchange policy."), model.ExchangeReasonInternalError)
 	}
 	if !client.GetGrantTypes().Has(GrantType) {
-		return fosite.ErrUnauthorizedClient.WithHint("The OAuth 2.0 Client is not allowed to use the token-exchange grant.")
+		return refusal(fosite.ErrUnauthorizedClient.WithHint("The OAuth 2.0 Client is not allowed to use the token-exchange grant."), model.ExchangeReasonGrantNotAllowed)
 	}
 	if client.IsPublic() {
 		// The issued token names the requester in "act"; an unauthenticated (public)
 		// client cannot be a trustworthy actor.
-		return fosite.ErrUnauthorizedClient.WithHint("Public clients cannot use the token-exchange grant; the actor must authenticate.")
+		return refusal(fosite.ErrUnauthorizedClient.WithHint("Public clients cannot use the token-exchange grant; the actor must authenticate."), model.ExchangeReasonPublicClient)
 	}
 
 	form := requester.GetRequestForm()
 
 	if form.Get(paramActorToken) != "" || form.Get(paramActorTokenType) != "" {
-		return fosite.ErrInvalidRequest.WithHint("Parameter 'actor_token' is not supported by this token-exchange profile.")
+		return refusal(fosite.ErrInvalidRequest.WithHint("Parameter 'actor_token' is not supported by this token-exchange profile."), model.ExchangeReasonActorTokenUnsupported)
 	}
 
 	if rtt := form.Get(paramRequestedTokenType); rtt != "" && rtt != TokenTypeAccessToken && rtt != TokenTypeJWT {
-		return fosite.ErrInvalidRequest.WithHintf("Parameter 'requested_token_type' must be '%s' or '%s'.", TokenTypeAccessToken, TokenTypeJWT)
+		return refusal(fosite.ErrInvalidRequest.WithHintf("Parameter 'requested_token_type' must be '%s' or '%s'.", TokenTypeAccessToken, TokenTypeJWT), model.ExchangeReasonRequestedTokenTypeUnsupported)
 	}
 
 	subjectToken := form.Get(paramSubjectToken)
 	subjectTokenType := form.Get(paramSubjectTokenType)
 	if subjectToken == "" || subjectTokenType == "" {
-		return fosite.ErrInvalidRequest.WithHint("Parameters 'subject_token' and 'subject_token_type' are required.")
+		return refusal(fosite.ErrInvalidRequest.WithHint("Parameters 'subject_token' and 'subject_token_type' are required."), model.ExchangeReasonSubjectTokenMissing)
 	}
 	if subjectTokenType != TokenTypeAccessToken && subjectTokenType != TokenTypeJWT {
-		return fosite.ErrInvalidRequest.WithHintf("Parameter 'subject_token_type' must be '%s' or '%s'.", TokenTypeAccessToken, TokenTypeJWT)
+		return refusal(fosite.ErrInvalidRequest.WithHintf("Parameter 'subject_token_type' must be '%s' or '%s'.", TokenTypeAccessToken, TokenTypeJWT), model.ExchangeReasonSubjectTokenTypeUnsupported)
 	}
 	if !client.AllowsSubjectTokenType(subjectTokenType) {
-		return fosite.ErrInvalidRequest.WithHint("The 'subject_token_type' is not allowed for this client.")
+		return refusal(fosite.ErrInvalidRequest.WithHint("The 'subject_token_type' is not allowed for this client."), model.ExchangeReasonSubjectTokenTypeNotAllowed)
 	}
 
 	audiences := requester.GetRequestedAudience()
 	if len(audiences) != 1 || strings.TrimSpace(audiences[0]) == "" {
-		return fosite.ErrInvalidRequest.WithHint("Parameter 'audience' is required and must carry exactly one value.")
+		return refusal(fosite.ErrInvalidRequest.WithHint("Parameter 'audience' is required and must carry exactly one value."), model.ExchangeReasonAudienceInvalid)
 	}
 	audience := audiences[0]
 	if !contains(client.GetExchangeAllowedAudiences(), audience) {
-		return ErrInvalidTarget.WithHint("The requested audience is not allowed for this client.")
+		return refusal(ErrInvalidTarget.WithHint("The requested audience is not allowed for this client."), model.ExchangeReasonAudienceNotAllowed)
 	}
 
 	var subject *subjectClaims
@@ -189,7 +190,7 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	if requested := requester.GetRequestedScopes(); len(requested) > 0 {
 		for _, s := range requested {
 			if !contains(allowed, s) {
-				return fosite.ErrInvalidScope.WithHintf("The requested scope '%s' is not within the subject token's scope and the client's allowed scopes.", s)
+				return refusalFor(fosite.ErrInvalidScope.WithHintf("The requested scope '%s' is not within the subject token's scope and the client's allowed scopes.", s), model.ExchangeReasonScopeInvalid, subject.sub)
 			}
 		}
 		granted = requested
@@ -197,7 +198,7 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 
 	session, ok := requester.GetSession().(*model.JWTSession)
 	if !ok {
-		return fosite.ErrServerError.WithHint("The token endpoint session is not a JWT session.")
+		return refusalFor(fosite.ErrServerError.WithHint("The token endpoint session is not a JWT session."), model.ExchangeReasonInternalError, subject.sub)
 	}
 	if session.DefaultSession == nil {
 		session.DefaultSession = &openid.DefaultSession{}
@@ -210,7 +211,7 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	// own tenant_id is never copied.
 	tenantID, err := tenant.FromContext(ctx)
 	if err != nil {
-		return fosite.ErrServerError.WithHint("The tenant context is missing.")
+		return refusalFor(fosite.ErrServerError.WithHint("The tenant context is missing."), model.ExchangeReasonInternalError, subject.sub)
 	}
 
 	now := time.Now().UTC()
@@ -228,6 +229,9 @@ func (h *Handler) HandleTokenEndpointRequest(ctx context.Context, requester fosi
 	session.Subject = subject.sub
 	session.JWTClaims.Issuer = h.Issuer
 	session.JWTClaims.Subject = subject.sub
+	// Pin the jti here: left empty, fosite mints one inside ToMapClaims and never
+	// writes it back, so the exchange audit could not name the issued token.
+	session.JWTClaims.JTI = uuid.New().String()
 	session.JWTClaims.IssuedAt = now
 	session.JWTClaims.NotBefore = now
 	// Passthrough claims first, fixed claims after: an assertion can never overwrite
@@ -263,7 +267,7 @@ func (h *Handler) PopulateTokenEndpointResponse(ctx context.Context, requester f
 	}
 
 	if err := h.Helper.IssueAccessToken(ctx, ttl, requester, responder); err != nil {
-		return err
+		return fosite.ErrServerError.WithWrap(&model.ExchangeRefusal{Reason: model.ExchangeReasonInternalError, Subject: requester.GetSession().GetSubject(), Cause: err})
 	}
 
 	responder.SetTokenType("Bearer")
@@ -301,7 +305,7 @@ func (k clientKeySource) SigningKeySet(ctx context.Context) (*jose.JSONWebKeySet
 // chain for S7's audit; no token material is logged.
 func (h *Handler) verifyTAPAssertion(ctx context.Context, client ExchangePolicyClient, raw string) (*subjectClaims, error) {
 	if h.TAP == nil {
-		return nil, fosite.ErrServerError.WithHint("Trusted asserting party verification is not configured.")
+		return nil, refusal(fosite.ErrServerError.WithHint("Trusted asserting party verification is not configured."), model.ExchangeReasonInternalError)
 	}
 	assertion, err := h.TAP.Verify(ctx, raw, security.TAPVerifierInput{
 		ClientID:         client.GetID(),
@@ -312,9 +316,9 @@ func (h *Handler) verifyTAPAssertion(ctx context.Context, client ExchangePolicyC
 	if err != nil {
 		var tapErr *security.TAPError
 		if errors.As(err, &tapErr) {
-			return nil, fosite.ErrInvalidRequest.WithHint(tapErr.Hint).WithWrap(tapErr)
+			return nil, fosite.ErrInvalidRequest.WithHint(tapErr.Hint).WithWrap(&model.ExchangeRefusal{Reason: model.ExchangeReason(tapErr.Reason), Cause: tapErr})
 		}
-		return nil, fosite.ErrInvalidRequest.WithHint("The 'subject_token' assertion was refused.")
+		return nil, refusal(fosite.ErrInvalidRequest.WithHint("The 'subject_token' assertion was refused."), model.ExchangeReasonSubjectTokenInvalid)
 	}
 	return &subjectClaims{
 		sub:         assertion.Subject,
@@ -326,7 +330,7 @@ func (h *Handler) verifyTAPAssertion(ctx context.Context, client ExchangePolicyC
 
 func (h *Handler) verifySubjectToken(ctx context.Context, raw string) (*subjectClaims, error) {
 	refuse := func(hint string) error {
-		return fosite.ErrInvalidRequest.WithHint(hint)
+		return refusal(fosite.ErrInvalidRequest.WithHint(hint), model.ExchangeReasonSubjectTokenInvalid)
 	}
 
 	token, err := h.Signer.Decode(ctx, raw)
@@ -361,12 +365,24 @@ func (h *Handler) verifySubjectToken(ctx context.Context, raw string) (*subjectC
 func (h *Handler) requireActiveSubjectSession(ctx context.Context, raw string) error {
 	signature := h.Helper.AccessTokenStrategy.AccessTokenSignature(ctx, raw)
 	if signature == "" {
-		return fosite.ErrInvalidRequest.WithHint("The 'subject_token' has no verifiable signature.")
+		return refusal(fosite.ErrInvalidRequest.WithHint("The 'subject_token' has no verifiable signature."), model.ExchangeReasonSubjectTokenInvalid)
 	}
 	if _, err := h.Helper.AccessTokenStorage.GetAccessTokenSession(ctx, signature, model.NewJWTSession("", "")); err != nil {
-		return fosite.ErrInvalidRequest.WithHint("The 'subject_token' is not an active token of this tenant (unknown, expired or revoked).")
+		return refusal(fosite.ErrInvalidRequest.WithHint("The 'subject_token' is not an active token of this tenant (unknown, expired or revoked)."), model.ExchangeReasonSubjectTokenInactive)
 	}
 	return nil
+}
+
+// refusal tags a refusal with its audit reason (model.ExchangeReason); the reason
+// rides the error chain to the token endpoint, which records the attempt.
+func refusal(err *fosite.RFC6749Error, reason model.ExchangeReason) *fosite.RFC6749Error {
+	return err.WithWrap(&model.ExchangeRefusal{Reason: reason})
+}
+
+// refusalFor is refusal for paths after the subject token was verified, so the audit
+// row names the verified subject.
+func refusalFor(err *fosite.RFC6749Error, reason model.ExchangeReason, subject string) *fosite.RFC6749Error {
+	return err.WithWrap(&model.ExchangeRefusal{Reason: reason, Subject: subject})
 }
 
 func intersect(a, b []string) []string {

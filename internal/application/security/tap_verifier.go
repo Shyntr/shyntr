@@ -26,11 +26,12 @@ type TAPKeySource interface {
 	SigningKeySet(ctx context.Context) (*jose.JSONWebKeySet, error)
 }
 
-// TAPJTIStore is the replay store. Exists reports whether jti was seen; Save records
-// it until exp.
+// TAPJTIStore is the replay store, keyed by (tenant, client, jti): the tenant comes
+// from the request context, the client is the authenticated client. Exists reports
+// whether jti was seen for that client; Save records it until exp.
 type TAPJTIStore interface {
-	Exists(ctx context.Context, jti string) (bool, error)
-	Save(ctx context.Context, jti string, exp time.Time) error
+	Exists(ctx context.Context, clientID, jti string) (bool, error)
+	Save(ctx context.Context, clientID, jti string, exp time.Time) error
 }
 
 // TAPError is a refusal with a closed-vocabulary reason for the audit and a hint safe
@@ -156,14 +157,14 @@ func (v *TAPVerifier) Verify(ctx context.Context, raw string, in TAPVerifierInpu
 	}
 
 	// Replay check last, so a refused assertion never consumes its jti.
-	seen, err := v.JTIs.Exists(ctx, jti)
+	seen, err := v.JTIs.Exists(ctx, in.ClientID, jti)
 	if err != nil {
 		return nil, &TAPError{Reason: model.TAPJTIReplayed, Hint: "The assertion replay store is unavailable."}
 	}
 	if seen {
 		return nil, &TAPError{Reason: model.TAPJTIReplayed, Hint: "The assertion 'jti' has already been used."}
 	}
-	if err := v.JTIs.Save(ctx, jti, exp); err != nil {
+	if err := v.JTIs.Save(ctx, in.ClientID, jti, exp); err != nil {
 		return nil, &TAPError{Reason: model.TAPJTIReplayed, Hint: "The assertion 'jti' could not be recorded."}
 	}
 

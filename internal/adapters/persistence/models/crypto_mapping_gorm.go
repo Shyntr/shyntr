@@ -46,7 +46,11 @@ func FromDomainCryptoKey(e *model.CryptoKey) *CryptoKeyGORM {
 	}
 }
 
+// BlacklistedJTIGORM: composite primary key (tenant_id, client_id, jti). Empty
+// tenant/client marks a row written before the replay key was scoped (see MigrateDB).
 type BlacklistedJTIGORM struct {
+	TenantID  string    `gorm:"primaryKey;type:varchar(255);not null;default:''"`
+	ClientID  string    `gorm:"primaryKey;type:varchar(255);not null;default:''"`
 	JTI       string    `gorm:"primaryKey;type:varchar(255)"`
 	ExpiresAt time.Time `gorm:"index"`
 }
@@ -55,6 +59,8 @@ func (BlacklistedJTIGORM) TableName() string { return "blacklisted_jtis" }
 
 func (m *BlacklistedJTIGORM) ToDomain() *model.BlacklistedJTI {
 	return &model.BlacklistedJTI{
+		TenantID:  m.TenantID,
+		ClientID:  m.ClientID,
 		JTI:       m.JTI,
 		ExpiresAt: m.ExpiresAt,
 	}
@@ -62,6 +68,8 @@ func (m *BlacklistedJTIGORM) ToDomain() *model.BlacklistedJTI {
 
 func FromDomainBlacklistedJTI(e *model.BlacklistedJTI) *BlacklistedJTIGORM {
 	return &BlacklistedJTIGORM{
+		TenantID:  e.TenantID,
+		ClientID:  e.ClientID,
 		JTI:       e.JTI,
 		ExpiresAt: e.ExpiresAt,
 	}

@@ -97,7 +97,7 @@ func setupOAuth2HandlerForDiscoveryTests(t *testing.T) *handlers.OAuth2Handler {
 		cfg,
 	)
 	authUseCase := usecase.NewAuthUseCase(authRequestRepository, auditLogger)
-	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger)
+	sessionUseCase := usecase.NewOAuth2SessionUseCase(sessionRepository, auditLogger, repository.NewTokenExchangeAuditRepository(db))
 	tenantUseCase := usecase.NewTenantUseCase(tenantRepository, auditLogger, scopeRepository)
 	scopeUseCase := usecase.NewScopeUseCase(scopeRepository, auditLogger)
 

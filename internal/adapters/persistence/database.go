@@ -40,6 +40,10 @@ func ConnectDB(cfg *config.Config) (*gorm.DB, error) {
 
 // MigrateDB runs the schema migration.
 func MigrateDB(db *gorm.DB) error {
+	if err := migrateBlacklistedJTIScope(db); err != nil {
+		return err
+	}
+
 	if err := db.AutoMigrate(
 		&models.TenantGORM{},
 		&models.OAuth2ClientGORM{},
@@ -53,6 +57,7 @@ func MigrateDB(db *gorm.DB) error {
 		&models.LoginRequestGORM{},
 		&models.ConsentRequestGORM{},
 		&models.BlacklistedJTIGORM{},
+		&models.TokenExchangeAuditGORM{},
 		&models.WebhookGORM{},
 		&models.WebhookEventGORM{},
 		&models.ScopeGORM{},
@@ -342,4 +347,37 @@ func seedGlobalOutboundPolicies(db *gorm.DB) error {
 	}
 
 	return nil
+}
+
+// migrateBlacklistedJTIScope moves blacklisted_jtis from a single-column key (jti) to
+// (tenant_id, client_id, jti) (design study Q5). Existing rows are kept with empty
+// tenant_id/client_id; the repository treats them as blocking in every scope until
+// they expire (fail-closed). Runs before AutoMigrate, which cannot change a primary
+// key. Idempotent. Production is postgres; a fresh sqlite schema is created by
+// AutoMigrate with the composite key directly.
+func migrateBlacklistedJTIScope(db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" || !db.Migrator().HasTable("blacklisted_jtis") {
+		return nil
+	}
+	return db.Exec(`
+          DO $$
+          DECLARE
+             pk_name text;
+             pk_columns integer;
+          BEGIN
+             ALTER TABLE blacklisted_jtis ADD COLUMN IF NOT EXISTS tenant_id varchar(255) NOT NULL DEFAULT '';
+             ALTER TABLE blacklisted_jtis ADD COLUMN IF NOT EXISTS client_id varchar(255) NOT NULL DEFAULT '';
+
+             SELECT c.conname, array_length(c.conkey, 1) INTO pk_name, pk_columns
+             FROM pg_constraint c
+             WHERE c.conrelid = 'blacklisted_jtis'::regclass AND c.contype = 'p';
+
+             IF pk_name IS NULL THEN
+                ALTER TABLE blacklisted_jtis ADD PRIMARY KEY (tenant_id, client_id, jti);
+             ELSIF pk_columns = 1 THEN
+                EXECUTE format('ALTER TABLE blacklisted_jtis DROP CONSTRAINT %I', pk_name);
+                ALTER TABLE blacklisted_jtis ADD PRIMARY KEY (tenant_id, client_id, jti);
+             END IF;
+          END $$;
+          `).Error
 }

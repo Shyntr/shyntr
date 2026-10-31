@@ -13,6 +13,7 @@ import (
 	"github.com/Shyntr/shyntr/internal/application/security"
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	"github.com/Shyntr/shyntr/pkg/consts"
+	"github.com/Shyntr/shyntr/pkg/tenant"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -56,19 +57,28 @@ func NewProvider(db *gorm.DB, baseConfig *fosite.Config, km KeyManager, clientRe
 	return p
 }
 
-// tapJTIStore adapts the blacklisted-JTI repository to the TAP verifier. The store
-// is global (not tenant/client scoped): a collision refuses, which is fail-closed.
-// Keying by (tenant, client, jti) is S7.
+// tapJTIStore adapts the blacklisted-JTI repository to the TAP verifier, keyed by
+// (tenant, client, jti) (design study Q5).
 type tapJTIStore struct {
 	repo port.BlacklistedJTIRepository
 }
 
-func (s tapJTIStore) Exists(ctx context.Context, jti string) (bool, error) {
-	return s.repo.Exists(ctx, jti)
+// Exists and Save scope the jti by the route tenant from ctx and the authenticated
+// client. A missing tenant is an error, which the verifier refuses (fail-closed).
+func (s tapJTIStore) Exists(ctx context.Context, clientID, jti string) (bool, error) {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	return s.repo.Exists(ctx, tenantID, clientID, jti)
 }
 
-func (s tapJTIStore) Save(ctx context.Context, jti string, exp time.Time) error {
-	return s.repo.Save(ctx, &model.BlacklistedJTI{JTI: jti, ExpiresAt: exp})
+func (s tapJTIStore) Save(ctx context.Context, clientID, jti string, exp time.Time) error {
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return s.repo.Save(ctx, &model.BlacklistedJTI{TenantID: tenantID, ClientID: clientID, JTI: jti, ExpiresAt: exp})
 }
 
 func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {

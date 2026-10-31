@@ -31,7 +31,13 @@ type CryptoKey struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty" example:"2027-03-18T12:00:00Z"`
 }
 
+// BlacklistedJTI is a used-once identifier. It is scoped to (TenantID, ClientID,
+// JTI): the same jti from two clients, or two tenants, does not collide. Rows written
+// before scoping carry empty TenantID and ClientID and still block every scope until
+// they expire (fail-closed).
 type BlacklistedJTI struct {
+	TenantID  string
+	ClientID  string
 	JTI       string
 	ExpiresAt time.Time
 }
