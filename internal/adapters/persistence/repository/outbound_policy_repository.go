@@ -80,7 +80,10 @@ func (r *outboundPolicyRepository) Create(ctx context.Context, policy *model.Out
 	if err != nil {
 		return err
 	}
-	return r.db.WithContext(ctx).Create(row).Error
+	// Every column is written as given. A create from the struct would store the
+	// column default (default:true) for every false flag, so a policy created with
+	// block_loopback_ips=false would still block loopback.
+	return models.InsertOutboundPolicy(r.db.WithContext(ctx), row)
 }
 
 func (r *outboundPolicyRepository) Update(ctx context.Context, policy *model.OutboundPolicy) error {
