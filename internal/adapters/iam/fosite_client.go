@@ -50,6 +50,10 @@ type ExtendedClient struct {
 	// (RFC 8705 §2.1, slice S4): the exact URI SAN and the PEM CA anchor.
 	TLSClientAuthSANURI  string `json:"tls_client_auth_san_uri,omitempty"`
 	TLSClientTrustAnchor string `json:"tls_client_trust_anchor,omitempty"`
+	// TLSClientTrustBundleURI and TLSClientTrustDomain select a SPIFFE trust bundle
+	// as the anchor source instead of TLSClientTrustAnchor (slice S5).
+	TLSClientTrustBundleURI string `json:"tls_client_trust_bundle_uri,omitempty"`
+	TLSClientTrustDomain    string `json:"tls_client_trust_domain,omitempty"`
 }
 
 var _ fosite.Client = (*ExtendedClient)(nil)
@@ -212,6 +216,8 @@ func ToFositeClient(c *model.OAuth2Client) fosite.Client {
 		JwksURI:                     c.JwksURI,
 		TLSClientAuthSANURI:         c.TLSClientAuthSANURI,
 		TLSClientTrustAnchor:        c.TLSClientTrustAnchor,
+		TLSClientTrustBundleURI:     c.TLSClientTrustBundleURI,
+		TLSClientTrustDomain:        c.TLSClientTrustDomain,
 		IDTokenEncryptedResponseAlg: c.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: c.IDTokenEncryptedResponseEnc,
 		PostLogoutRedirectURIs:      c.PostLogoutRedirectURIs,

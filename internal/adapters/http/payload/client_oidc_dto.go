@@ -28,6 +28,8 @@ type CreateOAuth2ClientRequest struct {
 	JwksURI                     string              `json:"jwks_uri,omitempty" example:"https://app.example.com/.well-known/jwks.json"`
 	TLSClientAuthSANURI         string              `json:"tls_client_auth_san_uri,omitempty" example:"spiffe://example.org/agent"`
 	TLSClientTrustAnchor        string              `json:"tls_client_trust_anchor,omitempty" example:"-----BEGIN CERTIFICATE-----..."`
+	TLSClientTrustBundleURI     string              `json:"tls_client_trust_bundle_uri,omitempty" example:"https://bundle.example.org/bundle.json"`
+	TLSClientTrustDomain        string              `json:"tls_client_trust_domain,omitempty" example:"example.org"`
 	IDTokenEncryptedResponseAlg string              `json:"id_token_encrypted_response_alg,omitempty" example:"RSA-OAEP-256"`
 	IDTokenEncryptedResponseEnc string              `json:"id_token_encrypted_response_enc,omitempty" example:"A256GCM"`
 	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty" example:"300s"`
@@ -67,6 +69,8 @@ type OAuth2ClientResponse struct {
 	JwksURI                     string              `json:"jwks_uri,omitempty" example:"https://app.example.com/.well-known/jwks.json"`
 	TLSClientAuthSANURI         string              `json:"tls_client_auth_san_uri,omitempty" example:"spiffe://example.org/agent"`
 	TLSClientTrustAnchor        string              `json:"tls_client_trust_anchor,omitempty" example:"-----BEGIN CERTIFICATE-----..."`
+	TLSClientTrustBundleURI     string              `json:"tls_client_trust_bundle_uri,omitempty" example:"https://bundle.example.org/bundle.json"`
+	TLSClientTrustDomain        string              `json:"tls_client_trust_domain,omitempty" example:"example.org"`
 	IDTokenEncryptedResponseAlg string              `json:"id_token_encrypted_response_alg,omitempty" example:"RSA-OAEP-256"`
 	IDTokenEncryptedResponseEnc string              `json:"id_token_encrypted_response_enc,omitempty" example:"A256GCM"`
 	CreatedAt                   string              `json:"created_at" example:"2026-03-12T15:04:05Z"`
@@ -97,6 +101,8 @@ func (req *CreateOAuth2ClientRequest) ToDomain() *model.OAuth2Client {
 		JwksURI:                     req.JwksURI,
 		TLSClientAuthSANURI:         req.TLSClientAuthSANURI,
 		TLSClientTrustAnchor:        req.TLSClientTrustAnchor,
+		TLSClientTrustBundleURI:     req.TLSClientTrustBundleURI,
+		TLSClientTrustDomain:        req.TLSClientTrustDomain,
 		IDTokenEncryptedResponseAlg: req.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: req.IDTokenEncryptedResponseEnc,
 		ExchangeMaxTTL:              req.ExchangeMaxTTL,
@@ -131,6 +137,8 @@ func FromDomainOAuth2Client(c *model.OAuth2Client) *OAuth2ClientResponse {
 		JwksURI:                     c.JwksURI,
 		TLSClientAuthSANURI:         c.TLSClientAuthSANURI,
 		TLSClientTrustAnchor:        c.TLSClientTrustAnchor,
+		TLSClientTrustBundleURI:     c.TLSClientTrustBundleURI,
+		TLSClientTrustDomain:        c.TLSClientTrustDomain,
 		IDTokenEncryptedResponseAlg: c.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: c.IDTokenEncryptedResponseEnc,
 		AccessTokenLifespan:         c.AccessTokenLifespan,

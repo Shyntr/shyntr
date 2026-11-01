@@ -29,6 +29,7 @@ type Provider struct {
 	jtiRepo      port.BlacklistedJTIRepository
 	jwksCache    *JWKSCache
 	clockSkew    time.Duration
+	trustBundles iam.TrustBundleSource
 	tenantFosite sync.Map
 }
 
@@ -39,6 +40,13 @@ type ProviderOption func(*Provider)
 // trusted-asserting-party assertions. A default cache is created when unset.
 func WithJWKSCache(cache *JWKSCache) ProviderOption {
 	return func(p *Provider) { p.jwksCache = cache }
+}
+
+// WithTrustBundles sets the SPIFFE trust bundle source for tls_client_auth clients
+// registered with tls_client_trust_bundle_uri (slice S5). Without it such clients
+// are refused.
+func WithTrustBundles(src iam.TrustBundleSource) ProviderOption {
+	return func(p *Provider) { p.trustBundles = src }
 }
 
 // WithClockSkew sets the tolerance the trusted-asserting-party verifier applies to
@@ -104,7 +112,7 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 	// registered with tls_client_auth by their certificate and hands every other
 	// request to fosite's default, unchanged. The default exists only once the
 	// provider is composed, so it is attached right after Compose below.
-	clientAuth := &iam.TLSClientAuthStrategy{Clients: store}
+	clientAuth := &iam.TLSClientAuthStrategy{Clients: store, Bundles: p.trustBundles}
 	tenantConfig.ClientAuthenticationStrategy = clientAuth.Authenticate
 	// Key ring model (design study S-ALG):
 	//   - Generate: one KidSigner per algorithm. One lookup yields both the signing key

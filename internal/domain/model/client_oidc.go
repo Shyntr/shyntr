@@ -71,8 +71,14 @@ type OAuth2Client struct {
 	// (RFC 8705 §2.1.2); TLSClientTrustAnchor is the PEM of the CA certificate(s) its
 	// certificate must chain to. Both are restrict-only and used by tls_client_auth
 	// only (slice S4).
-	TLSClientAuthSANURI         string     `json:"tls_client_auth_san_uri,omitempty"`
-	TLSClientTrustAnchor        string     `json:"tls_client_trust_anchor,omitempty"`
+	TLSClientAuthSANURI  string `json:"tls_client_auth_san_uri,omitempty"`
+	TLSClientTrustAnchor string `json:"tls_client_trust_anchor,omitempty"`
+	// TLSClientTrustBundleURI is the https URL of a SPIFFE trust bundle endpoint
+	// (https_web profile), the refreshable alternative to TLSClientTrustAnchor;
+	// TLSClientTrustDomain is the SPIFFE trust domain the bundle and the registered
+	// SAN belong to (slice S5). Exactly one of the anchor and the bundle URI is set.
+	TLSClientTrustBundleURI     string     `json:"tls_client_trust_bundle_uri,omitempty"`
+	TLSClientTrustDomain        string     `json:"tls_client_trust_domain,omitempty"`
 	IDTokenEncryptedResponseAlg string     `json:"id_token_encrypted_response_alg,omitempty"`
 	IDTokenEncryptedResponseEnc string     `json:"id_token_encrypted_response_enc,omitempty"`
 	SkipConsent                 bool       `json:"skip_consent"`
@@ -146,6 +152,10 @@ func (c *OAuth2Client) Validate() error {
 		if err := c.validateTLSClientAuth(); err != nil {
 			return err
 		}
+	} else {
+		// The method decides: a client that does not use tls_client_auth keeps no
+		// TLS metadata, so a method change clears it.
+		c.clearTLSClientAuth()
 	}
 
 	if c.ClientKind == ClientKindWorkload {

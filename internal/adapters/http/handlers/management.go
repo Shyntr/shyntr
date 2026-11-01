@@ -392,6 +392,8 @@ func (h *ManagementHandler) CreateClient(c *gin.Context) {
 		JwksURI:                  req.JwksURI,
 		TLSClientAuthSANURI:      req.TLSClientAuthSANURI,
 		TLSClientTrustAnchor:     req.TLSClientTrustAnchor,
+		TLSClientTrustBundleURI:  req.TLSClientTrustBundleURI,
+		TLSClientTrustDomain:     req.TLSClientTrustDomain,
 		ExchangeMaxTTL:           req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences: req.ExchangeAllowedAudiences,
 		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,
@@ -557,9 +559,19 @@ func (h *ManagementHandler) UpdateClient(c *gin.Context) {
 	if clientToSave.TLSClientAuthSANURI == "" {
 		clientToSave.TLSClientAuthSANURI = client.TLSClientAuthSANURI
 	}
-	clientToSave.TLSClientTrustAnchor = req.TLSClientTrustAnchor
-	if clientToSave.TLSClientTrustAnchor == "" {
+	// The anchor source (static PEM, or SPIFFE bundle URI with its trust domain) is
+	// one choice: a request that names either source replaces the stored source as a
+	// whole, so switching between them needs no explicit clearing. A request that
+	// names neither keeps the stored source. Validate() clears all of it when the
+	// method is not tls_client_auth.
+	if req.TLSClientTrustAnchor != "" || req.TLSClientTrustBundleURI != "" || req.TLSClientTrustDomain != "" {
+		clientToSave.TLSClientTrustAnchor = req.TLSClientTrustAnchor
+		clientToSave.TLSClientTrustBundleURI = req.TLSClientTrustBundleURI
+		clientToSave.TLSClientTrustDomain = req.TLSClientTrustDomain
+	} else {
 		clientToSave.TLSClientTrustAnchor = client.TLSClientTrustAnchor
+		clientToSave.TLSClientTrustBundleURI = client.TLSClientTrustBundleURI
+		clientToSave.TLSClientTrustDomain = client.TLSClientTrustDomain
 	}
 
 	// Secret handling (Keep existing if not changed)

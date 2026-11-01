@@ -89,6 +89,9 @@ func (r *oauth2ClientRepository) Update(ctx context.Context, client *model.OAuth
 	// secret, redirect URIs and response types, and "public" must be able to become
 	// false. The first statement carries the ordinary columns and the existence check;
 	// the second writes the kind-sensitive columns explicitly, zero values included.
+	// The tls_client_auth columns are among them: Validate() clears them when the
+	// client does not use tls_client_auth, and the switch between a static anchor and
+	// a SPIFFE bundle must empty the other source (slice S5).
 	//
 	// Both run in one transaction. The first UPDATE locks the row until commit, so a
 	// concurrent update of the same client cannot interleave between the two
@@ -105,7 +108,8 @@ func (r *oauth2ClientRepository) Update(ctx context.Context, client *model.OAuth
 		}
 		return tx.Model(&models.OAuth2ClientGORM{}).
 			Where("tenant_id = ? AND id = ?", client.TenantID, client.ID).
-			Select("Secret", "RedirectURIs", "ResponseTypes", "Public", "ClientKind", "EnforcePKCE").
+			Select("Secret", "RedirectURIs", "ResponseTypes", "Public", "ClientKind", "EnforcePKCE",
+				"TLSClientAuthSANURI", "TLSClientTrustAnchor", "TLSClientTrustBundleURI", "TLSClientTrustDomain").
 			Updates(dbModel).Error
 	})
 }

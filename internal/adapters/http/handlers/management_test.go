@@ -22,12 +22,14 @@ import (
 	"github.com/Shyntr/shyntr/internal/application/usecase"
 	utils2 "github.com/Shyntr/shyntr/internal/application/utils"
 	"github.com/Shyntr/shyntr/internal/domain/model"
+	"github.com/Shyntr/shyntr/internal/testsupport/pki"
 	"github.com/Shyntr/shyntr/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -105,6 +107,7 @@ func setupManagementAPI(t *testing.T) (*gin.Engine, *gorm.DB) {
 	mgmtGroup.GET("/tenants/:id/clients", handler.ListClientsByTenant)
 	mgmtGroup.GET("/clients/:tenant_id/:id", handler.GetClient)
 	mgmtGroup.POST("/clients", handler.CreateClient)
+	mgmtGroup.PUT("/clients/:id", handler.UpdateClient)
 	mgmtGroup.GET("/dashboard/auth-activity", handler.GetAuthActivity)
 	mgmtGroup.GET("/dashboard/auth-failures", handler.GetAuthFailures)
 	mgmtGroup.GET("/dashboard/routing-insights", handler.GetRoutingInsights)
@@ -208,4 +211,74 @@ func TestManagementAPI_CreateClientMapsJwksURI(t *testing.T) {
 		assert.Equal(t, "https://workload.example.com/.well-known/jwks.json", stored.JwksURI)
 		assert.Equal(t, string(model.ClientKindWorkload), stored.ClientKind)
 	}
+}
+
+// TestManagementAPI_TLSClientTrustSource covers the anchor-source mapping of slice
+// S5 through the admin API: create with a static anchor, switch to a SPIFFE bundle
+// (the stored anchor is replaced, not merged), keep the source on an update that
+// names none, and clear all TLS metadata when the method changes.
+func TestManagementAPI_TLSClientTrustSource(t *testing.T) {
+	r, db := setupManagementAPI(t)
+	defer db.Exec("DELETE FROM o_auth2_clients")
+	defer db.Exec("DELETE FROM tenants")
+	ca := pki.NewCA(t, "tenant-a agents")
+
+	send := func(method, path string, body map[string]any) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest(method, path, bytes.NewBuffer(raw))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w
+	}
+	stored := func() models.OAuth2ClientGORM {
+		var c models.OAuth2ClientGORM
+		require.NoError(t, db.First(&c, "tenant_id = ? AND id = ?", "tenant-a", "tls-agent").Error)
+		return c
+	}
+	base := func(extra map[string]any) map[string]any {
+		b := map[string]any{
+			"client_id": "tls-agent", "tenant_id": "tenant-a", "name": "tls agent", "client_kind": "WORKLOAD",
+			"grant_types": []string{"client_credentials"}, "token_endpoint_auth_method": "tls_client_auth",
+			"tls_client_auth_san_uri": "spiffe://tenant-a/agent",
+		}
+		for k, v := range extra {
+			b[k] = v
+		}
+		return b
+	}
+
+	w := send(http.MethodPost, "/admin/management/clients", base(map[string]any{"tls_client_trust_anchor": ca.PEM}))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Equal(t, ca.PEM, stored().TLSClientTrustAnchor)
+
+	w = send(http.MethodPut, "/admin/management/clients/tls-agent", base(map[string]any{
+		"tls_client_trust_bundle_uri": "https://bundle.example.org/tenant-a.json", "tls_client_trust_domain": "tenant-a",
+	}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	c := stored()
+	assert.Empty(t, c.TLSClientTrustAnchor, "the bundle replaces the anchor")
+	assert.Equal(t, "https://bundle.example.org/tenant-a.json", c.TLSClientTrustBundleURI)
+	assert.Equal(t, "tenant-a", c.TLSClientTrustDomain)
+
+	w = send(http.MethodPut, "/admin/management/clients/tls-agent", base(map[string]any{"name": "renamed"}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "https://bundle.example.org/tenant-a.json", stored().TLSClientTrustBundleURI, "an update naming no source keeps it")
+
+	w = send(http.MethodPut, "/admin/management/clients/tls-agent", base(map[string]any{
+		"tls_client_trust_anchor": ca.PEM, "tls_client_trust_bundle_uri": "https://bundle.example.org/tenant-a.json", "tls_client_trust_domain": "tenant-a",
+	}))
+	assert.Equal(t, http.StatusBadRequest, w.Code, "both sources at once are refused")
+
+	w = send(http.MethodPut, "/admin/management/clients/tls-agent", base(map[string]any{
+		"token_endpoint_auth_method": "private_key_jwt", "jwks_uri": "https://agent.example/jwks.json",
+	}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	c = stored()
+	assert.Equal(t, "private_key_jwt", c.TokenEndpointAuthMethod)
+	assert.Empty(t, c.TLSClientAuthSANURI)
+	assert.Empty(t, c.TLSClientTrustAnchor)
+	assert.Empty(t, c.TLSClientTrustBundleURI)
+	assert.Empty(t, c.TLSClientTrustDomain)
 }

@@ -73,6 +73,12 @@ The suite asserts the following:
   - The shyntr service enables `MTLS_PORT=7443`, published on loopback.
   - The suite reads the token endpoint from discovery's `mtls_endpoint_aliases`. With the client certificate it gets a token (`sub` = `client_id` = the client, and a `kid` in the JWKS); without one it gets 401 `invalid_client`.
   - The suite needs `SHYNTR_MTLS_KEYS` (the keys directory; it defaults to `quickstart/conformance/keys`).
+- **Not covered here: SPIFFE trust bundles (slice S5).** A bundle endpoint inside
+  this compose network resolves to a private address, which the seeded global
+  `spiffe_bundle_fetch` outbound policy refuses. Allowing it needs a tenant-scoped
+  policy, and the fixture has no way to create one without the admin API, which it
+  does not publish. The bundle path is covered by the in-process E2E test
+  `TestOIDCE2E_MTLS_TrustBundleRotation` instead.
 
 `DEFAULT_TENANT_ID` is `conformance`, so the global `/oauth2/token` route
 resolves to the seeded tenant and the suite can prove the exchange is refused
