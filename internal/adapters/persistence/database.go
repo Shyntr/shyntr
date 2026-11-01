@@ -353,21 +353,11 @@ func seedGlobalOutboundPolicies(db *gorm.DB) error {
 			MaxResponseBytes:        2 << 20,
 		}
 
-		if err := db.Create(row).Error; err != nil {
+		// Every column is written as given, so the LDAP policy's
+		// block_private_ips=false is stored rather than replaced by the column
+		// default.
+		if err := models.InsertOutboundPolicy(db, row); err != nil {
 			return err
-		}
-		if isLDAPAuthTarget {
-			if err := db.Model(&models.OutboundPolicyGORM{}).
-				Where("id = ?", row.ID).
-				Updates(map[string]interface{}{
-					"block_private_ips":     false,
-					"block_loopback_ips":    true,
-					"block_link_local_ips":  true,
-					"block_localhost_names": true,
-					"require_dns_resolve":   true,
-				}).Error; err != nil {
-				return err
-			}
 		}
 
 		logger.Log.Info("Seeded global outbound policy",
