@@ -54,6 +54,10 @@ type OAuth2Handler struct {
 	// so only failures spend it. Client assertions are exempt. Disabled when
 	// TOKEN_AUTH_FAILURE_RPS is 0.
 	TokenAuthFailureLimiter *ratelimit.Limiter
+
+	// DeviceGrantEnabled advertises the RFC 8628 device authorization endpoint on
+	// tenant routes (slice S6a).
+	DeviceGrantEnabled bool
 }
 
 // authFailureLimiterMaxKeys bounds the failure limiter's table: its keys are client
@@ -92,6 +96,11 @@ func (h *OAuth2Handler) resolveTenantID(c *gin.Context) string {
 		return h.Config.DefaultTenantID
 	}
 	return tenantID
+}
+
+// issuerFor is the issuer of a tenant route.
+func (h *OAuth2Handler) issuerFor(tenantID string) string {
+	return fmt.Sprintf("%s/t/%s", strings.TrimRight(h.Config.BaseIssuerURL, "/"), tenantID)
 }
 
 func (h *OAuth2Handler) getIssuer(c *gin.Context) string {
@@ -336,104 +345,21 @@ func (h *OAuth2Handler) Authorize(c *gin.Context) {
 		grantedAudience = ar.GetRequestedAudience()
 	}
 
-	accessTokenLife := getEffectiveLifespan(client.AccessTokenLifespan, h.Config.AccessTokenLifespan, 1*time.Hour)
-	idTokenLife := getEffectiveLifespan(client.IDTokenLifespan, h.Config.IDTokenLifespan, 1*time.Hour)
-	refreshTokenLife := getEffectiveLifespan(client.RefreshTokenLifespan, h.Config.RefreshTokenLifespan, 720*time.Hour)
-
-	if isRemembered {
-		if rememberForDuration > 0 {
-			refreshTokenLife = time.Duration(rememberForDuration) * time.Second
-		} else {
-			refreshTokenLife = refreshTokenLife * 3
-		}
-	}
-
-	issuer := h.getIssuer(c)
-	now := time.Now()
-	session := model.NewJWTSession(userID, "")
-	session.DefaultSession = &openid.DefaultSession{
-		Claims: &fositejwt.IDTokenClaims{
-			Issuer:      issuer,
-			Subject:     userID,
-			Audience:    grantedAudience,
-			IssuedAt:    now,
-			RequestedAt: now,
-			AuthTime:    authTime,
-			ExpiresAt:   now.Add(idTokenLife),
-			Extra:       map[string]interface{}{"client_id": clientID, "auth_time": time.Now().Unix(), "amr": []string{"pwd"}},
-		},
-		Headers:   &fositejwt.Headers{Extra: make(map[string]interface{})},
-		Subject:   userID,
-		ExpiresAt: make(map[fosite.TokenType]time.Time),
-	}
-
-	session.ExpiresAt[fosite.AccessToken] = now.Add(accessTokenLife)
-	session.JWTClaims.Issuer = issuer
-	session.JWTClaims.Subject = userID
-	session.JWTClaims.Audience = grantedAudience
-	session.JWTClaims.Extra["client_id"] = clientID
-	session.JWTClaims.Extra["auth_time"] = time.Now().Unix()
-	session.JWTClaims.Extra["amr"] = []string{"pwd"}
-
-	hasOfflineAccess := false
-	for _, s := range grantedScopes {
-		if s == "offline_access" {
-			hasOfflineAccess = true
-			break
-		}
-	}
-
-	if hasOfflineAccess {
-		session.ExpiresAt[fosite.RefreshToken] = now.Add(refreshTokenLife)
-	} else {
-		session.ExpiresAt[fosite.RefreshToken] = now.Add(accessTokenLife)
-	}
-
-	session.Claims.Add(consts.ContextKeyTenantID, tenantID)
-	session.JWTClaims.Extra[consts.ContextKeyTenantID] = tenantID
-
-	if consentContext != nil {
-		for k, v := range consentContext {
-			session.Claims.Add(k, v)
-			session.JWTClaims.Extra[k] = v
-		}
-	}
-
-	if userContext != nil {
-		scopeEntities, err := h.ScopeUse.GetScopesByNames(ctx, tenantID, grantedScopes)
-		if err != nil {
-			logger.FromGin(c).Error("Failed to fetch dynamic scopes", zap.Error(err))
-		}
-
-		mappedClaims := utils2.MapClaims(userID, userContext, scopeEntities)
-		for k, v := range mappedClaims {
-			session.Claims.Add(k, v)
-			session.JWTClaims.Extra[k] = v
-		}
-	}
-
-	if hasNormalizedClaims {
-		for k, v := range normalizedClaims {
-			if k == "sub" {
-				continue
-			}
-			if k == "acr" {
-				if acr, ok := v.(string); ok {
-					session.Claims.AuthenticationContextClassReference = acr
-				}
-			}
-			if k == "amr" {
-				if amr, ok := v.([]string); ok {
-					session.Claims.AuthenticationMethodsReferences = amr
-				}
-			}
-			session.Claims.Add(k, v)
-			session.JWTClaims.Extra[k] = v
-		}
-		session.Claims.Subject = userID
-		session.JWTClaims.Subject = userID
-		session.DefaultSession.Subject = userID
-	}
+	session := h.buildUserSession(ctx, c, userSessionInput{
+		TenantID:            tenantID,
+		ClientID:            clientID,
+		Client:              client,
+		Subject:             userID,
+		AuthTime:            authTime,
+		Remembered:          isRemembered,
+		RememberFor:         rememberForDuration,
+		UserContext:         userContext,
+		ConsentContext:      consentContext,
+		NormalizedClaims:    normalizedClaims,
+		HasNormalizedClaims: hasNormalizedClaims,
+		GrantedScopes:       grantedScopes,
+		GrantedAudience:     grantedAudience,
+	})
 
 	for _, scope := range grantedScopes {
 		ar.GrantScope(scope)
@@ -450,6 +376,131 @@ func (h *OAuth2Handler) Authorize(c *gin.Context) {
 
 	h.OAuth2SessionUse.RecordAuthorization(ctx, ar.GetID(), tenantID, clientID, c.ClientIP(), c.Request.UserAgent(), grantedScopes)
 	h.Provider.GetFosite(tenantID).WriteAuthorizeResponse(ctx, c.Writer, ar, response)
+}
+
+// userSessionInput is what an end-user token session is built from: the login, the
+// consent and the client.
+type userSessionInput struct {
+	TenantID            string
+	ClientID            string
+	Client              *model.OAuth2Client
+	Subject             string
+	AuthTime            time.Time
+	Remembered          bool
+	RememberFor         int
+	UserContext         map[string]interface{}
+	ConsentContext      map[string]interface{}
+	NormalizedClaims    map[string]interface{}
+	HasNormalizedClaims bool
+	GrantedScopes       []string
+	GrantedAudience     []string
+}
+
+// buildUserSession builds the token session of an end-user grant: the ID-token and
+// access-token claims, lifespans, tenant, consent context, mapped scope claims and
+// normalized identity claims. The authorization-code path and the RFC 8628 device
+// path both use it, so their tokens have the same shape.
+func (h *OAuth2Handler) buildUserSession(ctx context.Context, c *gin.Context, in userSessionInput) *model.JWTSession {
+	accessTokenLife := getEffectiveLifespan(in.Client.AccessTokenLifespan, h.Config.AccessTokenLifespan, 1*time.Hour)
+	idTokenLife := getEffectiveLifespan(in.Client.IDTokenLifespan, h.Config.IDTokenLifespan, 1*time.Hour)
+	refreshTokenLife := getEffectiveLifespan(in.Client.RefreshTokenLifespan, h.Config.RefreshTokenLifespan, 720*time.Hour)
+
+	if in.Remembered {
+		if in.RememberFor > 0 {
+			refreshTokenLife = time.Duration(in.RememberFor) * time.Second
+		} else {
+			refreshTokenLife = refreshTokenLife * 3
+		}
+	}
+
+	issuer := h.getIssuer(c)
+	now := time.Now()
+	session := model.NewJWTSession(in.Subject, "")
+	session.DefaultSession = &openid.DefaultSession{
+		Claims: &fositejwt.IDTokenClaims{
+			Issuer:      issuer,
+			Subject:     in.Subject,
+			Audience:    in.GrantedAudience,
+			IssuedAt:    now,
+			RequestedAt: now,
+			AuthTime:    in.AuthTime,
+			ExpiresAt:   now.Add(idTokenLife),
+			Extra:       map[string]interface{}{"client_id": in.ClientID, "auth_time": time.Now().Unix(), "amr": []string{"pwd"}},
+		},
+		Headers:   &fositejwt.Headers{Extra: make(map[string]interface{})},
+		Subject:   in.Subject,
+		ExpiresAt: make(map[fosite.TokenType]time.Time),
+	}
+
+	session.ExpiresAt[fosite.AccessToken] = now.Add(accessTokenLife)
+	session.JWTClaims.Issuer = issuer
+	session.JWTClaims.Subject = in.Subject
+	session.JWTClaims.Audience = in.GrantedAudience
+	session.JWTClaims.Extra["client_id"] = in.ClientID
+	session.JWTClaims.Extra["auth_time"] = time.Now().Unix()
+	session.JWTClaims.Extra["amr"] = []string{"pwd"}
+
+	hasOfflineAccess := false
+	for _, s := range in.GrantedScopes {
+		if s == "offline_access" {
+			hasOfflineAccess = true
+			break
+		}
+	}
+
+	if hasOfflineAccess {
+		session.ExpiresAt[fosite.RefreshToken] = now.Add(refreshTokenLife)
+	} else {
+		session.ExpiresAt[fosite.RefreshToken] = now.Add(accessTokenLife)
+	}
+
+	session.Claims.Add(consts.ContextKeyTenantID, in.TenantID)
+	session.JWTClaims.Extra[consts.ContextKeyTenantID] = in.TenantID
+
+	if in.ConsentContext != nil {
+		for k, v := range in.ConsentContext {
+			session.Claims.Add(k, v)
+			session.JWTClaims.Extra[k] = v
+		}
+	}
+
+	if in.UserContext != nil {
+		scopeEntities, err := h.ScopeUse.GetScopesByNames(ctx, in.TenantID, in.GrantedScopes)
+		if err != nil {
+			logger.FromGin(c).Error("Failed to fetch dynamic scopes", zap.Error(err))
+		}
+
+		mappedClaims := utils2.MapClaims(in.Subject, in.UserContext, scopeEntities)
+		for k, v := range mappedClaims {
+			session.Claims.Add(k, v)
+			session.JWTClaims.Extra[k] = v
+		}
+	}
+
+	if in.HasNormalizedClaims {
+		for k, v := range in.NormalizedClaims {
+			if k == "sub" {
+				continue
+			}
+			if k == "acr" {
+				if acr, ok := v.(string); ok {
+					session.Claims.AuthenticationContextClassReference = acr
+				}
+			}
+			if k == "amr" {
+				if amr, ok := v.([]string); ok {
+					session.Claims.AuthenticationMethodsReferences = amr
+				}
+			}
+			session.Claims.Add(k, v)
+			session.JWTClaims.Extra[k] = v
+		}
+		session.Claims.Subject = in.Subject
+		session.JWTClaims.Subject = in.Subject
+		session.DefaultSession.Subject = in.Subject
+	}
+
+	return session
 }
 
 // Token godoc
@@ -1124,9 +1175,14 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 		"refresh_token",
 		"client_credentials",
 	}
-	if c.Param(consts.ContextKeyTenantID) != "" {
+	tenantRoute := c.Param(consts.ContextKeyTenantID) != ""
+	if tenantRoute {
 		// RFC 8693 token exchange is served on tenant-scoped token endpoints only.
 		grantTypes = append(grantTypes, model.GrantTypeTokenExchange)
+	}
+	deviceGrant := tenantRoute && h.DeviceGrantEnabled
+	if deviceGrant {
+		grantTypes = append(grantTypes, model.GrantTypeDeviceCode)
 	}
 
 	authMethods := []string{"client_secret_basic", "client_secret_post", "private_key_jwt", "none"}
@@ -1169,6 +1225,10 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 		"display_values_supported": []string{"page", "popup"},
 		"ui_locales_supported":     []string{"en-US"},
 	}
+	if deviceGrant {
+		// RFC 8628 §4: the device authorization endpoint, on tenant routes only.
+		doc["device_authorization_endpoint"] = makeURL("/oauth2/device_authorization")
+	}
 	if mtlsEnabled {
 		// RFC 8705 §5: the endpoints a client reaches on the mutual-TLS listener. Only
 		// the endpoints whose client authentication runs through Shyntr's strategy are
@@ -1178,6 +1238,11 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 		doc["mtls_endpoint_aliases"] = gin.H{
 			"token_endpoint":      alias + "/oauth2/token",
 			"revocation_endpoint": alias + "/oauth2/revoke",
+		}
+		if deviceGrant {
+			// The device authorization endpoint authenticates the client through the
+			// same strategy as the token endpoint.
+			doc["mtls_endpoint_aliases"].(gin.H)["device_authorization_endpoint"] = alias + "/oauth2/device_authorization"
 		}
 		doc["tls_client_certificate_bound_access_tokens"] = false
 	}

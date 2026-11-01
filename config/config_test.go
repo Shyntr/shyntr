@@ -36,6 +36,10 @@ func TestLoadConfig_RuntimeTuningDefaultsAndEnv(t *testing.T) {
 	assert.Equal(t, time.Minute, cfg.SPIFFEBundleMinRefresh)
 	assert.Equal(t, time.Hour, cfg.SPIFFEBundleMaxRefresh)
 	assert.Equal(t, 24*time.Hour, cfg.SPIFFEBundleMaxStaleness)
+	assert.Equal(t, 10*time.Minute, cfg.DeviceCodeTTL)
+	assert.Equal(t, 5, cfg.DeviceUserCodeMaxAttempts)
+	assert.Equal(t, float64(1), cfg.DeviceVerificationRPS)
+	assert.Equal(t, 20, cfg.DeviceVerificationBurst)
 
 	t.Setenv("CLOCK_SKEW", "15s")
 	t.Setenv("SPIFFE_BUNDLE_MAX_REFRESH", "10m")
@@ -53,7 +57,8 @@ func TestLoadConfig_RuntimeTuningDefaultsAndEnv(t *testing.T) {
 func TestConfig_ValidateRuntimeTuning(t *testing.T) {
 	valid := config.Config{ClockSkew: time.Minute, TokenRateLimitRPS: 10, TokenRateLimitBurst: 20,
 		TokenAuthFailureRPS: 1, TokenAuthFailureBurst: 10, JWKSCacheMaxAge: 5 * time.Minute,
-		SPIFFEBundleMinRefresh: time.Minute, SPIFFEBundleMaxRefresh: time.Hour, SPIFFEBundleMaxStaleness: 24 * time.Hour}
+		SPIFFEBundleMinRefresh: time.Minute, SPIFFEBundleMaxRefresh: time.Hour, SPIFFEBundleMaxStaleness: 24 * time.Hour,
+		DeviceCodeTTL: 10 * time.Minute, DeviceUserCodeMaxAttempts: 5}
 	require.NoError(t, valid.ValidateRuntimeTuning())
 
 	for name, mutate := range map[string]func(*config.Config){
@@ -67,6 +72,11 @@ func TestConfig_ValidateRuntimeTuning(t *testing.T) {
 		"bundle min refresh below 1s":        func(c *config.Config) { c.SPIFFEBundleMinRefresh = 500 * time.Millisecond },
 		"bundle max refresh below min":       func(c *config.Config) { c.SPIFFEBundleMaxRefresh = 30 * time.Second },
 		"bundle staleness below max refresh": func(c *config.Config) { c.SPIFFEBundleMaxStaleness = 30 * time.Minute },
+		"device code TTL above 30m":          func(c *config.Config) { c.DeviceCodeTTL = 31 * time.Minute },
+		"device code TTL below 1m":           func(c *config.Config) { c.DeviceCodeTTL = 30 * time.Second },
+		"no device user code attempts":       func(c *config.Config) { c.DeviceUserCodeMaxAttempts = 0 },
+		"negative device verification rate":  func(c *config.Config) { c.DeviceVerificationRPS = -1 },
+		"device limiter without burst":       func(c *config.Config) { c.DeviceVerificationRPS, c.DeviceVerificationBurst = 1, 0 },
 	} {
 		c := valid
 		mutate(&c)
@@ -82,6 +92,7 @@ func TestConfig_MTLSSettings(t *testing.T) {
 	base := config.Config{ClockSkew: time.Minute, TokenRateLimitRPS: 10, TokenRateLimitBurst: 20,
 		TokenAuthFailureRPS: 1, TokenAuthFailureBurst: 10, JWKSCacheMaxAge: 5 * time.Minute,
 		SPIFFEBundleMinRefresh: time.Minute, SPIFFEBundleMaxRefresh: time.Hour, SPIFFEBundleMaxStaleness: 24 * time.Hour,
+		DeviceCodeTTL: 10 * time.Minute, DeviceUserCodeMaxAttempts: 5,
 		BaseIssuerURL: "http://id.example.test:7496"}
 	require.NoError(t, base.ValidateRuntimeTuning())
 	assert.False(t, base.MTLSEnabled(), "disabled by default")

@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/Shyntr/shyntr/internal/adapters/iam"
+	"github.com/Shyntr/shyntr/internal/adapters/iam/devicegrant"
 	"github.com/Shyntr/shyntr/internal/adapters/iam/tokenexchange"
+	"github.com/Shyntr/shyntr/internal/adapters/persistence/gormtx"
 	"github.com/Shyntr/shyntr/internal/application/port"
 	"github.com/Shyntr/shyntr/internal/application/security"
 	"github.com/Shyntr/shyntr/internal/domain/model"
@@ -30,6 +32,7 @@ type Provider struct {
 	jwksCache    *JWKSCache
 	clockSkew    time.Duration
 	trustBundles iam.TrustBundleSource
+	devices      devicegrant.Poller
 	tenantFosite sync.Map
 }
 
@@ -47,6 +50,12 @@ func WithJWKSCache(cache *JWKSCache) ProviderOption {
 // are refused.
 func WithTrustBundles(src iam.TrustBundleSource) ProviderOption {
 	return func(p *Provider) { p.trustBundles = src }
+}
+
+// WithDeviceAuthorizations enables the RFC 8628 device_code grant (slice S6a) on
+// tenant routes, backed by devices. Without it the grant is not composed.
+func WithDeviceAuthorizations(devices devicegrant.Poller) ProviderOption {
+	return func(p *Provider) { p.devices = devices }
 }
 
 // WithClockSkew sets the tolerance the trusted-asserting-party verifier applies to
@@ -151,14 +160,7 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 		Config:          tenantConfig,
 	}
 	tenantIssuer := baseURL + "/t/" + tenantID
-	oauth2Provider := compose.Compose(
-		tenantConfig,
-		store,
-		&compose.CommonStrategy{
-			CoreStrategy:               jwtStrategy,
-			OpenIDConnectTokenStrategy: &openid.DefaultStrategy{Signer: signer, Config: tenantConfig},
-			Signer:                     signer,
-		},
+	factories := []compose.Factory{
 		compose.OAuth2AuthorizeExplicitFactory,
 		compose.OAuth2ClientCredentialsGrantFactory,
 		compose.OAuth2RefreshTokenGrantFactory,
@@ -176,6 +178,22 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 			TAP:           &security.TAPVerifier{JTIs: tapJTIStore{repo: p.jtiRepo}, ClockSkew: p.clockSkew},
 			RemoteKeys:    p.jwksCache,
 		}),
+	}
+	if p.devices != nil {
+		// RFC 8628 device authorization grant (slice S6a); tenant routes only.
+		factories = append(factories, devicegrant.NewFactory(p.devices,
+			devicegrant.TenantRouteChecker(tokenexchange.IsTenantRouteFromContext(consts.ContextKeyTenantRoute)),
+			devicegrant.TxRunner(gormtx.NewRunner(p.db))))
+	}
+	oauth2Provider := compose.Compose(
+		tenantConfig,
+		store,
+		&compose.CommonStrategy{
+			CoreStrategy:               jwtStrategy,
+			OpenIDConnectTokenStrategy: &openid.DefaultStrategy{Signer: signer, Config: tenantConfig},
+			Signer:                     signer,
+		},
+		factories...,
 	)
 
 	if f, ok := oauth2Provider.(*fosite.Fosite); ok {

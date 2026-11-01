@@ -68,6 +68,16 @@ type Config struct {
 	SPIFFEBundleMinRefresh   time.Duration `mapstructure:"SPIFFE_BUNDLE_MIN_REFRESH"`
 	SPIFFEBundleMaxRefresh   time.Duration `mapstructure:"SPIFFE_BUNDLE_MAX_REFRESH"`
 	SPIFFEBundleMaxStaleness time.Duration `mapstructure:"SPIFFE_BUNDLE_MAX_STALENESS"`
+	// DeviceVerificationRPS and DeviceVerificationBurst bound user_code verification
+	// attempts per tenant on the RFC 8628 verification URI (slice S6a); RPS 0
+	// disables the limiter.
+	DeviceVerificationRPS   float64 `mapstructure:"DEVICE_VERIFICATION_RPS"`
+	DeviceVerificationBurst int     `mapstructure:"DEVICE_VERIFICATION_BURST"`
+	// DeviceCodeTTL is the lifetime of a device authorization, at most 30 minutes.
+	// DeviceUserCodeMaxAttempts is how many wrong user_code entries, made through a
+	// request's verification_uri_complete, lock that request.
+	DeviceCodeTTL             time.Duration `mapstructure:"DEVICE_CODE_TTL"`
+	DeviceUserCodeMaxAttempts int           `mapstructure:"DEVICE_USER_CODE_MAX_ATTEMPTS"`
 
 	// Database Connection Pool
 	DBMaxIdleConns int `mapstructure:"DB_MAX_IDLE_CONNS"`
@@ -121,6 +131,10 @@ func LoadConfig() *Config {
 	viper.SetDefault("SPIFFE_BUNDLE_MIN_REFRESH", "1m")
 	viper.SetDefault("SPIFFE_BUNDLE_MAX_REFRESH", "1h")
 	viper.SetDefault("SPIFFE_BUNDLE_MAX_STALENESS", "24h")
+	viper.SetDefault("DEVICE_VERIFICATION_RPS", 1)
+	viper.SetDefault("DEVICE_VERIFICATION_BURST", 20)
+	viper.SetDefault("DEVICE_CODE_TTL", "600s")
+	viper.SetDefault("DEVICE_USER_CODE_MAX_ATTEMPTS", 5)
 
 	viper.SetDefault("DB_MAX_IDLE_CONNS", 20)
 	viper.SetDefault("DB_MAX_OPEN_CONNS", 80)
@@ -160,6 +174,10 @@ func LoadConfig() *Config {
 	mustBind("SPIFFE_BUNDLE_MIN_REFRESH")
 	mustBind("SPIFFE_BUNDLE_MAX_REFRESH")
 	mustBind("SPIFFE_BUNDLE_MAX_STALENESS")
+	mustBind("DEVICE_VERIFICATION_RPS")
+	mustBind("DEVICE_VERIFICATION_BURST")
+	mustBind("DEVICE_CODE_TTL")
+	mustBind("DEVICE_USER_CODE_MAX_ATTEMPTS")
 	mustBind("DB_MAX_IDLE_CONNS")
 	mustBind("DB_MAX_OPEN_CONNS")
 
@@ -226,6 +244,18 @@ func (c *Config) ValidateRuntimeTuning() error {
 			}
 		}
 	}
+	if c.DeviceVerificationRPS < 0 {
+		return fmt.Errorf("DEVICE_VERIFICATION_RPS must not be negative, got %v", c.DeviceVerificationRPS)
+	}
+	if c.DeviceVerificationRPS > 0 && c.DeviceVerificationBurst < 1 {
+		return fmt.Errorf("DEVICE_VERIFICATION_BURST must be at least 1 when the limiter is enabled, got %d", c.DeviceVerificationBurst)
+	}
+	if c.DeviceCodeTTL < MinDeviceCodeTTL || c.DeviceCodeTTL > MaxDeviceCodeTTL {
+		return fmt.Errorf("DEVICE_CODE_TTL must be within [%s, %s], got %s", MinDeviceCodeTTL, MaxDeviceCodeTTL, c.DeviceCodeTTL)
+	}
+	if c.DeviceUserCodeMaxAttempts < 1 {
+		return fmt.Errorf("DEVICE_USER_CODE_MAX_ATTEMPTS must be at least 1, got %d", c.DeviceUserCodeMaxAttempts)
+	}
 	if c.SPIFFEBundleMinRefresh < MinSPIFFEBundleRefresh {
 		return fmt.Errorf("SPIFFE_BUNDLE_MIN_REFRESH must be at least %s, got %s", MinSPIFFEBundleRefresh, c.SPIFFEBundleMinRefresh)
 	}
@@ -237,6 +267,13 @@ func (c *Config) ValidateRuntimeTuning() error {
 	}
 	return nil
 }
+
+// MinDeviceCodeTTL and MaxDeviceCodeTTL bound DEVICE_CODE_TTL (RFC 8628 device
+// authorizations, slice S6a).
+const (
+	MinDeviceCodeTTL = time.Minute
+	MaxDeviceCodeTTL = 30 * time.Minute
+)
 
 // MinSPIFFEBundleRefresh is the lowest SPIFFE_BUNDLE_MIN_REFRESH: it is also the
 // retry interval after a failed fetch, so it bounds how often an unreachable bundle

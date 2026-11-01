@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/Shyntr/shyntr/internal/adapters/persistence/gormtx"
 	"github.com/Shyntr/shyntr/internal/adapters/persistence/models"
 	"github.com/Shyntr/shyntr/internal/application/port"
 	"github.com/Shyntr/shyntr/internal/domain/model"
@@ -230,7 +231,10 @@ func (s *FositeStore) createSession(ctx context.Context, signature, tokenType, f
 		ExpiresAt:     expiresAt,
 		CreatedAt:     time.Now(),
 	}
-	return s.db.WithContext(ctx).Create(&sess).Error
+	// A transaction in ctx (gormtx) is joined; the RFC 8628 device grant stores its
+	// tokens in the same transaction that consumes the device_code. Callers that
+	// start none are unaffected.
+	return gormtx.DB(ctx, s.db).Create(&sess).Error
 }
 
 func (s *FositeStore) getSession(ctx context.Context, signature, tokenType string, session fosite.Session) (fosite.Requester, error) {
