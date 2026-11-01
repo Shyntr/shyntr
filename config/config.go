@@ -61,6 +61,13 @@ type Config struct {
 	MTLSCertFile string `mapstructure:"MTLS_CERT_FILE"`
 	MTLSKeyFile  string `mapstructure:"MTLS_KEY_FILE"`
 	MTLSBaseURL  string `mapstructure:"MTLS_BASE_URL"`
+	// SPIFFE trust bundles for tls_client_auth (slice S5): a bundle's
+	// spiffe_refresh_hint is clamped to [SPIFFEBundleMinRefresh,
+	// SPIFFEBundleMaxRefresh]; after failed refreshes the last good bundle is used
+	// for up to SPIFFEBundleMaxStaleness, then client authentication fails closed.
+	SPIFFEBundleMinRefresh   time.Duration `mapstructure:"SPIFFE_BUNDLE_MIN_REFRESH"`
+	SPIFFEBundleMaxRefresh   time.Duration `mapstructure:"SPIFFE_BUNDLE_MAX_REFRESH"`
+	SPIFFEBundleMaxStaleness time.Duration `mapstructure:"SPIFFE_BUNDLE_MAX_STALENESS"`
 
 	// Database Connection Pool
 	DBMaxIdleConns int `mapstructure:"DB_MAX_IDLE_CONNS"`
@@ -111,6 +118,9 @@ func LoadConfig() *Config {
 	viper.SetDefault("TOKEN_AUTH_FAILURE_BURST", 10)
 	viper.SetDefault("JWKS_CACHE_MAX_AGE", "5m")
 	viper.SetDefault("MTLS_PORT", 0)
+	viper.SetDefault("SPIFFE_BUNDLE_MIN_REFRESH", "1m")
+	viper.SetDefault("SPIFFE_BUNDLE_MAX_REFRESH", "1h")
+	viper.SetDefault("SPIFFE_BUNDLE_MAX_STALENESS", "24h")
 
 	viper.SetDefault("DB_MAX_IDLE_CONNS", 20)
 	viper.SetDefault("DB_MAX_OPEN_CONNS", 80)
@@ -147,6 +157,9 @@ func LoadConfig() *Config {
 	mustBind("MTLS_CERT_FILE")
 	mustBind("MTLS_KEY_FILE")
 	mustBind("MTLS_BASE_URL")
+	mustBind("SPIFFE_BUNDLE_MIN_REFRESH")
+	mustBind("SPIFFE_BUNDLE_MAX_REFRESH")
+	mustBind("SPIFFE_BUNDLE_MAX_STALENESS")
 	mustBind("DB_MAX_IDLE_CONNS")
 	mustBind("DB_MAX_OPEN_CONNS")
 
@@ -213,8 +226,22 @@ func (c *Config) ValidateRuntimeTuning() error {
 			}
 		}
 	}
+	if c.SPIFFEBundleMinRefresh < MinSPIFFEBundleRefresh {
+		return fmt.Errorf("SPIFFE_BUNDLE_MIN_REFRESH must be at least %s, got %s", MinSPIFFEBundleRefresh, c.SPIFFEBundleMinRefresh)
+	}
+	if c.SPIFFEBundleMaxRefresh < c.SPIFFEBundleMinRefresh {
+		return fmt.Errorf("SPIFFE_BUNDLE_MAX_REFRESH (%s) must not be below SPIFFE_BUNDLE_MIN_REFRESH (%s)", c.SPIFFEBundleMaxRefresh, c.SPIFFEBundleMinRefresh)
+	}
+	if c.SPIFFEBundleMaxStaleness < c.SPIFFEBundleMaxRefresh {
+		return fmt.Errorf("SPIFFE_BUNDLE_MAX_STALENESS (%s) must not be below SPIFFE_BUNDLE_MAX_REFRESH (%s)", c.SPIFFEBundleMaxStaleness, c.SPIFFEBundleMaxRefresh)
+	}
 	return nil
 }
+
+// MinSPIFFEBundleRefresh is the lowest SPIFFE_BUNDLE_MIN_REFRESH: it is also the
+// retry interval after a failed fetch, so it bounds how often an unreachable bundle
+// endpoint is contacted.
+const MinSPIFFEBundleRefresh = time.Second
 
 // MTLSEnabled reports whether the mutual-TLS listener is configured (slice S4).
 func (c *Config) MTLSEnabled() bool { return c.MTLSPort > 0 }

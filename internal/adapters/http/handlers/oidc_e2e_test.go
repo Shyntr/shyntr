@@ -63,6 +63,12 @@ type oidcE2EEnv struct {
 
 func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 	t.Helper()
+	return setupOIDCE2EEnvWith(t)
+}
+
+// setupOIDCE2EEnvWith is setupOIDCE2EEnv with extra provider options.
+func setupOIDCE2EEnvWith(t *testing.T, providerOpts ...utils2.ProviderOption) *oidcE2EEnv {
+	t.Helper()
 
 	gin.SetMode(gin.TestMode)
 	logger.InitLogger("info")
@@ -179,7 +185,7 @@ func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
 	samlClientUseCase := usecase.NewSAMLClientUseCase(repository.NewSAMLClientRepository(db), tenantRepo, auditLogger, outboundGuard)
 	samlConnUseCase := usecase.NewSAMLConnectionUseCase(samlConnRepo, auditLogger, scopeUseCase, outboundGuard)
 	webhookUseCase := usecase.NewWebhookUseCase(webhookRepo, webhookEventRepo, auditLogger, outboundGuard)
-	provider := utils2.NewProvider(db, fositeCfg, keyMgr, clientRepo, jtiRepo)
+	provider := utils2.NewProvider(db, fositeCfg, keyMgr, clientRepo, jtiRepo, providerOpts...)
 	jwksCache := utils2.NewJWKSCache()
 	stateProvider := security.NewFederationStateProvider(cfg)
 	samlBuilderUseCase := usecase.NewSamlBuilderUseCase(repository.NewSAMLClientRepository(db), samlConnRepo, samlReplayRepo, keyMgr, cfg, stateProvider)

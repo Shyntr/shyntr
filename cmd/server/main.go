@@ -34,7 +34,9 @@ import (
 	persistence "github.com/Shyntr/shyntr/internal/adapters/persistence"
 	"github.com/Shyntr/shyntr/internal/adapters/persistence/models"
 	"github.com/Shyntr/shyntr/internal/adapters/persistence/repository"
+	bundlefetch "github.com/Shyntr/shyntr/internal/adapters/trustbundle"
 	"github.com/Shyntr/shyntr/internal/application/security"
+	"github.com/Shyntr/shyntr/internal/application/trustbundle"
 	"github.com/Shyntr/shyntr/internal/application/usecase"
 	utils2 "github.com/Shyntr/shyntr/internal/application/utils"
 	"github.com/Shyntr/shyntr/internal/application/worker"
@@ -1215,8 +1217,16 @@ func runServer() {
 	}
 
 	// UseCase
-	provider := utils2.NewProvider(db, fositeConfig, keyMgr, clientRepository, jtiRepository, utils2.WithClockSkew(cfg.ClockSkew))
 	outboundGuard := security.NewOutboundGuard(policyRepository, cfg.SkipTLSVerify)
+	// SPIFFE trust bundles for tls_client_auth (slice S5): fetched through the
+	// outbound guard under each tenant's spiffe_bundle_fetch policy.
+	trustBundles := trustbundle.NewCache(&bundlefetch.Fetcher{Guard: outboundGuard}, trustbundle.Options{
+		MinRefresh:   cfg.SPIFFEBundleMinRefresh,
+		MaxRefresh:   cfg.SPIFFEBundleMaxRefresh,
+		MaxStaleness: cfg.SPIFFEBundleMaxStaleness,
+	})
+	provider := utils2.NewProvider(db, fositeConfig, keyMgr, clientRepository, jtiRepository,
+		utils2.WithClockSkew(cfg.ClockSkew), utils2.WithTrustBundles(trustBundles))
 	auth2ClientUseCase := usecase.NewOAuth2ClientUseCase(clientRepository, connectionRepository, tenantRepository, auditLogger, fositeSecretHasher, keyMgr, outboundGuard, cfg)
 	authUseCase := usecase.NewAuthUseCase(requestRepository, auditLogger)
 	tenantUseCase := usecase.NewTenantUseCase(tenantRepository, auditLogger, scopeRepository)

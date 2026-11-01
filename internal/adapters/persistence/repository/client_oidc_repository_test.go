@@ -214,6 +214,58 @@ func TestOAuth2ClientRepository_UpdateClearsFieldsOnKindChange(t *testing.T) {
 	assert.Equal(t, model.ClientKindConfidential, fetchedPub.ClientKind)
 }
 
+// TestOAuth2ClientRepository_UpdateClearsTLSMetadata is the regression test for the
+// #77 skip-zero leftover (slice S5): the tls_client_auth columns are written
+// explicitly, so a client leaving tls_client_auth loses them and a switch from a
+// static anchor to a SPIFFE bundle empties the anchor.
+func TestOAuth2ClientRepository_UpdateClearsTLSMetadata(t *testing.T) {
+	t.Parallel()
+	db := setupOIDCRepoTestDB(t)
+	repo := repository.NewOAuth2ClientRepository(db)
+	ctx := context.Background()
+
+	tlsClient := func(id string) *model.OAuth2Client {
+		return &model.OAuth2Client{
+			ID: id, TenantID: "tenant-a", Name: "tls", ClientKind: model.ClientKindWorkload,
+			GrantTypes: []string{"client_credentials"}, TokenEndpointAuthMethod: model.TokenEndpointAuthTLSClient,
+			TLSClientAuthSANURI: "spiffe://tenant-a/agent", TLSClientTrustAnchor: "-----BEGIN CERTIFICATE-----stored",
+		}
+	}
+
+	t.Run("method change clears all TLS columns", func(t *testing.T) {
+		c := tlsClient("tls-to-pkjwt")
+		require.NoError(t, repo.Create(ctx, c))
+		require.NoError(t, repo.Update(ctx, &model.OAuth2Client{
+			ID: c.ID, TenantID: c.TenantID, Name: "pkjwt", ClientKind: model.ClientKindWorkload,
+			GrantTypes: []string{"client_credentials"}, TokenEndpointAuthMethod: "private_key_jwt",
+			JwksURI: "https://agent.example/jwks.json",
+		}))
+		fetched, err := repo.GetByTenantAndID(ctx, c.TenantID, c.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "private_key_jwt", fetched.TokenEndpointAuthMethod)
+		assert.Empty(t, fetched.TLSClientAuthSANURI)
+		assert.Empty(t, fetched.TLSClientTrustAnchor)
+		assert.Empty(t, fetched.TLSClientTrustBundleURI)
+		assert.Empty(t, fetched.TLSClientTrustDomain)
+	})
+
+	t.Run("anchor to bundle empties the anchor", func(t *testing.T) {
+		c := tlsClient("anchor-to-bundle")
+		require.NoError(t, repo.Create(ctx, c))
+		next := tlsClient(c.ID)
+		next.TLSClientTrustAnchor = ""
+		next.TLSClientTrustBundleURI = "https://bundle.example.org/tenant-a.json"
+		next.TLSClientTrustDomain = "tenant-a"
+		require.NoError(t, repo.Update(ctx, next))
+		fetched, err := repo.GetByTenantAndID(ctx, c.TenantID, c.ID)
+		require.NoError(t, err)
+		assert.Empty(t, fetched.TLSClientTrustAnchor)
+		assert.Equal(t, "https://bundle.example.org/tenant-a.json", fetched.TLSClientTrustBundleURI)
+		assert.Equal(t, "tenant-a", fetched.TLSClientTrustDomain)
+		assert.Equal(t, "spiffe://tenant-a/agent", fetched.TLSClientAuthSANURI)
+	})
+}
+
 // The two statements of Update must commit or roll back together. A failure of the
 // second (kind-sensitive) statement must leave none of the first statement's
 // changes behind; otherwise a concurrent update could interleave between them.

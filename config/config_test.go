@@ -33,8 +33,12 @@ func TestLoadConfig_RuntimeTuningDefaultsAndEnv(t *testing.T) {
 	assert.Equal(t, float64(1), cfg.TokenAuthFailureRPS)
 	assert.Equal(t, 10, cfg.TokenAuthFailureBurst)
 	assert.Equal(t, 5*time.Minute, cfg.JWKSCacheMaxAge)
+	assert.Equal(t, time.Minute, cfg.SPIFFEBundleMinRefresh)
+	assert.Equal(t, time.Hour, cfg.SPIFFEBundleMaxRefresh)
+	assert.Equal(t, 24*time.Hour, cfg.SPIFFEBundleMaxStaleness)
 
 	t.Setenv("CLOCK_SKEW", "15s")
+	t.Setenv("SPIFFE_BUNDLE_MAX_REFRESH", "10m")
 	t.Setenv("TOKEN_RATE_LIMIT_RPS", "0")
 	t.Setenv("JWKS_CACHE_MAX_AGE", "90s")
 	t.Setenv("TOKEN_AUTH_FAILURE_RPS", "0")
@@ -43,21 +47,26 @@ func TestLoadConfig_RuntimeTuningDefaultsAndEnv(t *testing.T) {
 	assert.Equal(t, float64(0), cfg.TokenRateLimitRPS, "0 disables the limiter")
 	assert.Equal(t, 90*time.Second, cfg.JWKSCacheMaxAge)
 	assert.Equal(t, float64(0), cfg.TokenAuthFailureRPS, "0 disables the failure limiter")
+	assert.Equal(t, 10*time.Minute, cfg.SPIFFEBundleMaxRefresh)
 }
 
 func TestConfig_ValidateRuntimeTuning(t *testing.T) {
 	valid := config.Config{ClockSkew: time.Minute, TokenRateLimitRPS: 10, TokenRateLimitBurst: 20,
-		TokenAuthFailureRPS: 1, TokenAuthFailureBurst: 10, JWKSCacheMaxAge: 5 * time.Minute}
+		TokenAuthFailureRPS: 1, TokenAuthFailureBurst: 10, JWKSCacheMaxAge: 5 * time.Minute,
+		SPIFFEBundleMinRefresh: time.Minute, SPIFFEBundleMaxRefresh: time.Hour, SPIFFEBundleMaxStaleness: 24 * time.Hour}
 	require.NoError(t, valid.ValidateRuntimeTuning())
 
 	for name, mutate := range map[string]func(*config.Config){
-		"zero clock skew":             func(c *config.Config) { c.ClockSkew = 0 },
-		"clock skew above the bound":  func(c *config.Config) { c.ClockSkew = 6 * time.Minute },
-		"negative rate":               func(c *config.Config) { c.TokenRateLimitRPS = -1 },
-		"enabled without burst":       func(c *config.Config) { c.TokenRateLimitBurst = 0 },
-		"jwks max-age over a day":     func(c *config.Config) { c.JWKSCacheMaxAge = 25 * time.Hour },
-		"negative failure rate":       func(c *config.Config) { c.TokenAuthFailureRPS = -1 },
-		"failure limit without burst": func(c *config.Config) { c.TokenAuthFailureBurst = 0 },
+		"zero clock skew":                    func(c *config.Config) { c.ClockSkew = 0 },
+		"clock skew above the bound":         func(c *config.Config) { c.ClockSkew = 6 * time.Minute },
+		"negative rate":                      func(c *config.Config) { c.TokenRateLimitRPS = -1 },
+		"enabled without burst":              func(c *config.Config) { c.TokenRateLimitBurst = 0 },
+		"jwks max-age over a day":            func(c *config.Config) { c.JWKSCacheMaxAge = 25 * time.Hour },
+		"negative failure rate":              func(c *config.Config) { c.TokenAuthFailureRPS = -1 },
+		"failure limit without burst":        func(c *config.Config) { c.TokenAuthFailureBurst = 0 },
+		"bundle min refresh below 1s":        func(c *config.Config) { c.SPIFFEBundleMinRefresh = 500 * time.Millisecond },
+		"bundle max refresh below min":       func(c *config.Config) { c.SPIFFEBundleMaxRefresh = 30 * time.Second },
+		"bundle staleness below max refresh": func(c *config.Config) { c.SPIFFEBundleMaxStaleness = 30 * time.Minute },
 	} {
 		c := valid
 		mutate(&c)
@@ -72,6 +81,7 @@ func TestConfig_ValidateRuntimeTuning(t *testing.T) {
 func TestConfig_MTLSSettings(t *testing.T) {
 	base := config.Config{ClockSkew: time.Minute, TokenRateLimitRPS: 10, TokenRateLimitBurst: 20,
 		TokenAuthFailureRPS: 1, TokenAuthFailureBurst: 10, JWKSCacheMaxAge: 5 * time.Minute,
+		SPIFFEBundleMinRefresh: time.Minute, SPIFFEBundleMaxRefresh: time.Hour, SPIFFEBundleMaxStaleness: 24 * time.Hour,
 		BaseIssuerURL: "http://id.example.test:7496"}
 	require.NoError(t, base.ValidateRuntimeTuning())
 	assert.False(t, base.MTLSEnabled(), "disabled by default")

@@ -10,6 +10,9 @@ const (
 	OutboundTargetOIDCDiscovery     OutboundTargetType = "oidc_discovery"
 	OutboundTargetOIDCBackchannel   OutboundTargetType = "oidc_backchannel_logout"
 	OutboundTargetLDAPAuth          OutboundTargetType = "ldap_auth"
+	// OutboundTargetSPIFFEBundle is the fetch of a SPIFFE trust bundle endpoint for
+	// a tls_client_auth client (slice S5).
+	OutboundTargetSPIFFEBundle OutboundTargetType = "spiffe_bundle_fetch"
 )
 
 type OutboundPolicy struct {

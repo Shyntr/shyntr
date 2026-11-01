@@ -133,6 +133,8 @@ func toDomainClient(req *payload.CreateOAuth2ClientRequest) *model.OAuth2Client 
 		JwksURI:                  req.JwksURI,
 		TLSClientAuthSANURI:      req.TLSClientAuthSANURI,
 		TLSClientTrustAnchor:     req.TLSClientTrustAnchor,
+		TLSClientTrustBundleURI:  req.TLSClientTrustBundleURI,
+		TLSClientTrustDomain:     req.TLSClientTrustDomain,
 		ExchangeMaxTTL:           req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences: req.ExchangeAllowedAudiences,
 		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,

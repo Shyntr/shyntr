@@ -257,6 +257,11 @@ func seedGlobalOutboundPolicies(db *gorm.DB) error {
 			Name:   "Global Outbound Policy - LDAP Auth",
 			Target: model.OutboundTargetLDAPAuth,
 		},
+		{
+			ID:     "global-outbound-policy-spiffe-bundle",
+			Name:   "Global Outbound Policy - SPIFFE Trust Bundle",
+			Target: model.OutboundTargetSPIFFEBundle,
+		},
 	}
 
 	allowedSchemesHTTPS, err := json.Marshal([]string{"https"})

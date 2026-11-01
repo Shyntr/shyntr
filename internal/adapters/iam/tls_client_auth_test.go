@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,8 +14,10 @@ import (
 	"time"
 
 	"github.com/Shyntr/shyntr/internal/adapters/iam"
+	"github.com/Shyntr/shyntr/internal/application/trustbundle"
 	"github.com/Shyntr/shyntr/internal/domain/model"
 	"github.com/Shyntr/shyntr/internal/testsupport/pki"
+	"github.com/Shyntr/shyntr/pkg/consts"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -205,4 +208,78 @@ func TestTLSClientAuthStrategy(t *testing.T) {
 		require.NoError(t, err, "an unknown id is the default strategy's to refuse")
 		assert.Equal(t, before+2, defaultCalls)
 	})
+}
+
+// stubBundles is a TrustBundleSource with a fixed answer that records its lookups.
+type stubBundles struct {
+	anchors []*x509.Certificate
+	err     error
+	tenants []string
+}
+
+func (s *stubBundles) Authorities(_ context.Context, tenantID, _ string) ([]*x509.Certificate, error) {
+	s.tenants = append(s.tenants, tenantID)
+	return s.anchors, s.err
+}
+
+func bundleClient() *iam.ExtendedClient {
+	return iam.ToFositeClient(&model.OAuth2Client{
+		ID: "agent", TenantID: "tenant-a", ClientKind: model.ClientKindWorkload,
+		TokenEndpointAuthMethod: model.TokenEndpointAuthTLSClient, GrantTypes: []string{"client_credentials"},
+		TLSClientAuthSANURI: agentSAN, TLSClientTrustBundleURI: "https://bundle.example.org/tenant-a.json", TLSClientTrustDomain: "tenant-a",
+	}).(*iam.ExtendedClient)
+}
+
+func withTenant(r *http.Request, tenantID string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), consts.ContextKeyTenantID, tenantID))
+}
+
+func TestTLSClientAuthStrategy_TrustBundle(t *testing.T) {
+	ca := pki.NewCA(t, "tenant-a agents")
+	other := pki.NewCA(t, "someone else")
+	leaf := ca.IssueClient(t, pki.LeafOptions{URIs: []string{agentSAN}})
+	peer := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf.Cert}}
+	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {"agent"}}
+
+	authenticate := func(t *testing.T, bundles iam.TrustBundleSource, r *http.Request) (fosite.Client, error) {
+		t.Helper()
+		strategy := &iam.TLSClientAuthStrategy{Clients: stubClients{"agent": bundleClient()}, Bundles: bundles}
+		require.NoError(t, r.ParseForm())
+		return strategy.Authenticate(r.Context(), r, r.PostForm)
+	}
+
+	t.Run("accepted with the bundle's authority, looked up under the route tenant", func(t *testing.T) {
+		bundles := &stubBundles{anchors: []*x509.Certificate{other.Cert, ca.Cert}}
+		client, err := authenticate(t, bundles, withTenant(tokenRequest(form, peer, true), "tenant-a"))
+		require.NoError(t, err)
+		assert.Equal(t, "agent", client.GetID())
+		assert.Equal(t, []string{"tenant-a"}, bundles.tenants)
+	})
+
+	refusals := map[string]struct {
+		bundles iam.TrustBundleSource
+		req     *http.Request
+		hint    string
+	}{
+		"certificate from an authority not in the bundle": {&stubBundles{anchors: []*x509.Certificate{other.Cert}},
+			withTenant(tokenRequest(form, peer, true), "tenant-a"), "does not chain to the client's trust anchor"},
+		"bundle never fetched": {&stubBundles{err: fmt.Errorf("%w: connection refused", trustbundle.ErrUnavailable)},
+			withTenant(tokenRequest(form, peer, true), "tenant-a"), "The client's trust bundle is not available."},
+		"bundle stale beyond the limit": {&stubBundles{err: trustbundle.ErrStale},
+			withTenant(tokenRequest(form, peer, true), "tenant-a"), "could not be refreshed within the allowed staleness"},
+		"no bundle source configured": {nil,
+			withTenant(tokenRequest(form, peer, true), "tenant-a"), "The client's trust bundle is not available."},
+		"no route tenant": {&stubBundles{anchors: []*x509.Certificate{ca.Cert}},
+			tokenRequest(form, peer, true), "The client's trust bundle is not available."},
+		"listener rules still apply": {&stubBundles{anchors: []*x509.Certificate{ca.Cert}},
+			withTenant(tokenRequest(form, nil, false), "tenant-a"), "requires the mutual-TLS endpoint"},
+	}
+	for name, tc := range refusals {
+		t.Run("refused: "+name, func(t *testing.T) {
+			client, err := authenticate(t, tc.bundles, tc.req)
+			assert.Nil(t, client)
+			requireInvalidClient(t, err, tc.hint)
+			assert.NotContains(t, err.(*fosite.RFC6749Error).HintField, "bundle.example.org", "no registration content in hints")
+		})
+	}
 }

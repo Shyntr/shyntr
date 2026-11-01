@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/Shyntr/shyntr/internal/application/trustbundle"
 	"github.com/Shyntr/shyntr/internal/domain/model"
+	"github.com/Shyntr/shyntr/pkg/tenant"
 	"github.com/ory/fosite"
 )
 
@@ -32,6 +34,13 @@ type ClientLookup interface {
 	GetClient(ctx context.Context, id string) (fosite.Client, error)
 }
 
+// TrustBundleSource returns the current X.509 authorities of a SPIFFE trust bundle
+// for a tenant (trustbundle.Cache). Its errors wrap trustbundle.ErrUnavailable or
+// trustbundle.ErrStale.
+type TrustBundleSource interface {
+	Authorities(ctx context.Context, tenantID, uri string) ([]*x509.Certificate, error)
+}
+
 // TLSClientAuthStrategy is fosite's client-authentication strategy with RFC 8705
 // §2.1 PKI mutual-TLS client authentication (tls_client_auth) added. A request whose
 // claimed client is registered with tls_client_auth is authenticated by its TLS
@@ -44,6 +53,9 @@ type TLSClientAuthStrategy struct {
 	Default fosite.ClientAuthenticationStrategy
 	// Now is the clock for certificate validity (time.Now when nil).
 	Now func() time.Time
+	// Bundles supplies the anchors of clients registered with a SPIFFE trust bundle
+	// (slice S5). When nil, such clients are refused.
+	Bundles TrustBundleSource
 }
 
 // Authenticate implements fosite.ClientAuthenticationStrategy.
@@ -58,7 +70,7 @@ func (s *TLSClientAuthStrategy) Authenticate(ctx context.Context, r *http.Reques
 	if claimed != "" {
 		if c, err := s.Clients.GetClient(ctx, claimed); err == nil {
 			if client, ok := c.(*ExtendedClient); ok && client.TokenEndpointAuthMethod == model.TokenEndpointAuthTLSClient {
-				return s.authenticateCertificate(r, form, client, hasBasic)
+				return s.authenticateCertificate(ctx, r, form, client, hasBasic)
 			}
 		}
 	}
@@ -68,7 +80,7 @@ func (s *TLSClientAuthStrategy) Authenticate(ctx context.Context, r *http.Reques
 	return s.Default(ctx, r, form)
 }
 
-func (s *TLSClientAuthStrategy) authenticateCertificate(r *http.Request, form url.Values, client *ExtendedClient, hasBasic bool) (fosite.Client, error) {
+func (s *TLSClientAuthStrategy) authenticateCertificate(ctx context.Context, r *http.Request, form url.Values, client *ExtendedClient, hasBasic bool) (fosite.Client, error) {
 	if hasBasic || form.Get("client_secret") != "" || form.Get("client_assertion") != "" || form.Get("client_assertion_type") != "" {
 		return nil, fosite.ErrInvalidClient.WithHint("A tls_client_auth client authenticates with its certificate only; the request also carries another client credential.")
 	}
@@ -81,10 +93,41 @@ func (s *TLSClientAuthStrategy) authenticateCertificate(r *http.Request, form ur
 	if len(r.TLS.PeerCertificates) == 0 {
 		return nil, fosite.ErrInvalidClient.WithHint("No client certificate was presented.")
 	}
-	if err := VerifyClientCertificate(r.TLS.PeerCertificates, client.TLSClientTrustAnchor, client.TLSClientAuthSANURI, s.now()); err != nil {
+	anchors, err := s.anchors(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifyClientCertificateWithAnchors(r.TLS.PeerCertificates, anchors, client.TLSClientAuthSANURI, s.now()); err != nil {
 		return nil, err
 	}
 	return client, nil
+}
+
+// anchors returns the client's trust anchors: the current X.509 authorities of its
+// SPIFFE trust bundle when it registered one, else its static PEM anchor. The
+// bundle is looked up under the route tenant, whose outbound policy governs the
+// fetch.
+func (s *TLSClientAuthStrategy) anchors(ctx context.Context, client *ExtendedClient) ([]*x509.Certificate, error) {
+	if client.TLSClientTrustBundleURI == "" {
+		anchors, err := model.ParseTrustAnchor(client.TLSClientTrustAnchor)
+		if err != nil {
+			return nil, fosite.ErrInvalidClient.WithHint("The client's registered trust anchor is not usable.")
+		}
+		return anchors, nil
+	}
+	tenantID, err := tenant.FromContext(ctx)
+	if err != nil || s.Bundles == nil {
+		return nil, fosite.ErrInvalidClient.WithHint("The client's trust bundle is not available.")
+	}
+	anchors, err := s.Bundles.Authorities(ctx, tenantID, client.TLSClientTrustBundleURI)
+	switch {
+	case err == nil:
+		return anchors, nil
+	case errors.Is(err, trustbundle.ErrStale):
+		return nil, fosite.ErrInvalidClient.WithHint("The client's trust bundle could not be refreshed within the allowed staleness.").WithDebug(err.Error())
+	default:
+		return nil, fosite.ErrInvalidClient.WithHint("The client's trust bundle is not available.").WithDebug(err.Error())
+	}
 }
 
 func (s *TLSClientAuthStrategy) now() time.Time {
@@ -105,6 +148,19 @@ func VerifyClientCertificate(chain []*x509.Certificate, trustAnchor, sanURI stri
 	}
 	anchors, err := model.ParseTrustAnchor(trustAnchor)
 	if err != nil {
+		return fosite.ErrInvalidClient.WithHint("The client's registered trust anchor is not usable.")
+	}
+	return VerifyClientCertificateWithAnchors(chain, anchors, sanURI, now)
+}
+
+// VerifyClientCertificateWithAnchors is VerifyClientCertificate with the anchors
+// already resolved, from a static PEM or from a SPIFFE trust bundle (slice S5). The
+// chain, EKU and SAN rules are the same for both sources.
+func VerifyClientCertificateWithAnchors(chain []*x509.Certificate, anchors []*x509.Certificate, sanURI string, now time.Time) error {
+	if len(chain) == 0 {
+		return fosite.ErrInvalidClient.WithHint("No client certificate was presented.")
+	}
+	if len(anchors) == 0 {
 		return fosite.ErrInvalidClient.WithHint("The client's registered trust anchor is not usable.")
 	}
 	leaf := chain[0]
