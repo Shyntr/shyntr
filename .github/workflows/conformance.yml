@@ -48,6 +48,8 @@ jobs:
         env:
           SHYNTR_URL: http://localhost:7496
           SHYNTR_CLIENT_JWK: ${{ github.workspace }}/quickstart/conformance/keys/client.jwk.json
+          SHYNTR_MTLS_URL: https://localhost:7443
+          SHYNTR_MTLS_KEYS: ${{ github.workspace }}/quickstart/conformance/keys
 
       - name: Compose logs on failure
         if: failure()

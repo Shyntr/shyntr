@@ -67,6 +67,12 @@ The suite asserts the following:
   that verifies against its JWKS entry, with `iss` equal to the tenant issuer from
   discovery, `client_id` and `sub` equal to the client, `scp` `[openid, profile]`,
   and `jti`, `iat`, `exp`.
+- **mTLS (RFC 8705 `tls_client_auth`, slice S4)**:
+  - `keys.sh` also writes a test CA (`keys/mtls-ca.pem`), a client certificate with the URI SAN `spiffe://conformance/agent-mtls`, and a certificate for the mutual-TLS listener (`localhost`, `127.0.0.1`).
+  - The second seed client, `sts-conformance-mtls`, is a WORKLOAD client with `tls_client_auth` and the CA as its trust anchor.
+  - The shyntr service enables `MTLS_PORT=7443`, published on loopback.
+  - The suite reads the token endpoint from discovery's `mtls_endpoint_aliases`. With the client certificate it gets a token (`sub` = `client_id` = the client, and a `kid` in the JWKS); without one it gets 401 `invalid_client`.
+  - The suite needs `SHYNTR_MTLS_KEYS` (the keys directory; it defaults to `quickstart/conformance/keys`).
 
 `DEFAULT_TENANT_ID` is `conformance`, so the global `/oauth2/token` route
 resolves to the seeded tenant and the suite can prove the exchange is refused

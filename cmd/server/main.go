@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -1271,6 +1273,18 @@ func runServer() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	// Opt-in mutual-TLS public listener (RFC 8705 tls_client_auth, slice S4): the
+	// same public router over TLS with a requested client certificate. The plain
+	// public listener is unchanged.
+	var mtlsSrv *http.Server
+	if cfg.MTLSEnabled() {
+		mtlsCert, err := tls.LoadX509KeyPair(cfg.MTLSCertFile, cfg.MTLSKeyFile)
+		if err != nil {
+			logger.Log.Fatal("Failed to load the mTLS listener certificate", zap.Error(err))
+		}
+		mtlsSrv = router.NewMTLSServer(":"+strconv.Itoa(cfg.MTLSPort), publicRouter, mtlsCert)
+	}
+
 	g, ctx := errgroup.WithContext(context.Background())
 
 	g.Go(func() error {
@@ -1280,6 +1294,16 @@ func runServer() {
 		}
 		return nil
 	})
+
+	if mtlsSrv != nil {
+		g.Go(func() error {
+			logger.Log.Info("Starting mTLS Public Server", zap.Int("port", cfg.MTLSPort))
+			if err := mtlsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+				return err
+			}
+			return nil
+		})
+	}
 
 	g.Go(func() error {
 		logger.Log.Info("Starting Admin Server", zap.String("port", cfg.AdminPort))
@@ -1313,6 +1337,11 @@ func runServer() {
 
 		if err := publicSrv.Shutdown(shutdownCtx); err != nil {
 			logger.Log.Error("Public server forced to shutdown", zap.Error(err))
+		}
+		if mtlsSrv != nil {
+			if err := mtlsSrv.Shutdown(shutdownCtx); err != nil {
+				logger.Log.Error("mTLS server forced to shutdown", zap.Error(err))
+			}
 		}
 		if err := adminSrv.Shutdown(shutdownCtx); err != nil {
 			logger.Log.Error("Admin server forced to shutdown", zap.Error(err))

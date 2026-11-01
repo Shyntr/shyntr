@@ -77,7 +77,7 @@ func SeedClient(ctx context.Context, clients ClientStore, tenants TenantStore, r
 	if kind == "" && !client.Public {
 		kind = model.ClientKindConfidential
 	}
-	if kind == model.ClientKindConfidential && req.Secret == "" {
+	if kind == model.ClientKindConfidential && req.Secret == "" && client.TokenEndpointAuthMethod != model.TokenEndpointAuthTLSClient {
 		return nil, errors.New("seed file: a confidential client must carry client_secret, otherwise every run would rotate it")
 	}
 
@@ -131,6 +131,8 @@ func toDomainClient(req *payload.CreateOAuth2ClientRequest) *model.OAuth2Client 
 		SubjectType:              req.SubjectType,
 		JSONWebKeys:              req.JWKS,
 		JwksURI:                  req.JwksURI,
+		TLSClientAuthSANURI:      req.TLSClientAuthSANURI,
+		TLSClientTrustAnchor:     req.TLSClientTrustAnchor,
 		ExchangeMaxTTL:           req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences: req.ExchangeAllowedAudiences,
 		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,

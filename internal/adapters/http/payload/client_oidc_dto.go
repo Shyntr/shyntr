@@ -26,6 +26,8 @@ type CreateOAuth2ClientRequest struct {
 	SubjectType                 string              `json:"subject_type" example:"public"`
 	JWKS                        *jose.JSONWebKeySet `json:"jwks,omitempty" swaggertype:"object"`
 	JwksURI                     string              `json:"jwks_uri,omitempty" example:"https://app.example.com/.well-known/jwks.json"`
+	TLSClientAuthSANURI         string              `json:"tls_client_auth_san_uri,omitempty" example:"spiffe://example.org/agent"`
+	TLSClientTrustAnchor        string              `json:"tls_client_trust_anchor,omitempty" example:"-----BEGIN CERTIFICATE-----..."`
 	IDTokenEncryptedResponseAlg string              `json:"id_token_encrypted_response_alg,omitempty" example:"RSA-OAEP-256"`
 	IDTokenEncryptedResponseEnc string              `json:"id_token_encrypted_response_enc,omitempty" example:"A256GCM"`
 	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty" example:"300s"`
@@ -63,6 +65,8 @@ type OAuth2ClientResponse struct {
 	SubjectType                 string              `json:"subject_type" example:"public"`
 	JWKS                        *jose.JSONWebKeySet `json:"jwks,omitempty" swaggertype:"object"`
 	JwksURI                     string              `json:"jwks_uri,omitempty" example:"https://app.example.com/.well-known/jwks.json"`
+	TLSClientAuthSANURI         string              `json:"tls_client_auth_san_uri,omitempty" example:"spiffe://example.org/agent"`
+	TLSClientTrustAnchor        string              `json:"tls_client_trust_anchor,omitempty" example:"-----BEGIN CERTIFICATE-----..."`
 	IDTokenEncryptedResponseAlg string              `json:"id_token_encrypted_response_alg,omitempty" example:"RSA-OAEP-256"`
 	IDTokenEncryptedResponseEnc string              `json:"id_token_encrypted_response_enc,omitempty" example:"A256GCM"`
 	CreatedAt                   string              `json:"created_at" example:"2026-03-12T15:04:05Z"`
@@ -91,6 +95,8 @@ func (req *CreateOAuth2ClientRequest) ToDomain() *model.OAuth2Client {
 		SubjectType:                 req.SubjectType,
 		JSONWebKeys:                 req.JWKS,
 		JwksURI:                     req.JwksURI,
+		TLSClientAuthSANURI:         req.TLSClientAuthSANURI,
+		TLSClientTrustAnchor:        req.TLSClientTrustAnchor,
 		IDTokenEncryptedResponseAlg: req.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: req.IDTokenEncryptedResponseEnc,
 		ExchangeMaxTTL:              req.ExchangeMaxTTL,
@@ -123,6 +129,8 @@ func FromDomainOAuth2Client(c *model.OAuth2Client) *OAuth2ClientResponse {
 		SubjectType:                 c.SubjectType,
 		JWKS:                        c.JSONWebKeys,
 		JwksURI:                     c.JwksURI,
+		TLSClientAuthSANURI:         c.TLSClientAuthSANURI,
+		TLSClientTrustAnchor:        c.TLSClientTrustAnchor,
 		IDTokenEncryptedResponseAlg: c.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: c.IDTokenEncryptedResponseEnc,
 		AccessTokenLifespan:         c.AccessTokenLifespan,

@@ -1,6 +1,7 @@
 # STS conformance fixture (design study slice S8). Run keys.sh first.
-# Only the public port is published, on loopback. The admin port is not published:
-# clients are seeded through the `seed-client` CLI, never the admin API.
+# Only the public ports are published, on loopback: the plain listener and the
+# mutual-TLS listener (RFC 8705 tls_client_auth, slice S4). The admin port is not
+# published: clients are seeded through the `seed-client` CLI, never the admin API.
 name: shyntr-conformance
 
 services:
@@ -33,8 +34,19 @@ services:
       DEFAULT_TENANT_ID: conformance
       COOKIE_SECURE: "false"
       LOG_LEVEL: info
+      # Mutual-TLS listener (slice S4): certificate from keys.sh, aliases advertised
+      # at the URL the suite uses.
+      MTLS_PORT: "7443"
+      MTLS_CERT_FILE: /mtls/server.pem
+      MTLS_KEY_FILE: /mtls/server.key
+      MTLS_BASE_URL: https://localhost:7443
+    volumes:
+      # Only the listener's own certificate and key; nothing else from keys/.
+      - ./keys/mtls-server.pem:/mtls/server.pem:ro
+      - ./keys/mtls-server.key:/mtls/server.key:ro
     ports:
       - "127.0.0.1:7496:7496"
+      - "127.0.0.1:7443:7443"
     depends_on:
       postgres:
         condition: service_healthy
