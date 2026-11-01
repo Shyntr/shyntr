@@ -59,6 +59,9 @@ type oidcE2EEnv struct {
 	state   security.FederationStateProvider
 	saml    usecase.SamlBuilderUseCase
 	oauth   *handlers.OAuth2Handler
+	// devices is the RFC 8628 use case; deviceClock drives its expiry and polling.
+	devices     usecase.DeviceAuthorizationUseCase
+	deviceClock *manualClock
 }
 
 func setupOIDCE2EEnv(t *testing.T) *oidcE2EEnv {
@@ -185,6 +188,10 @@ func setupOIDCE2EEnvWith(t *testing.T, providerOpts ...utils2.ProviderOption) *o
 	samlClientUseCase := usecase.NewSAMLClientUseCase(repository.NewSAMLClientRepository(db), tenantRepo, auditLogger, outboundGuard)
 	samlConnUseCase := usecase.NewSAMLConnectionUseCase(samlConnRepo, auditLogger, scopeUseCase, outboundGuard)
 	webhookUseCase := usecase.NewWebhookUseCase(webhookRepo, webhookEventRepo, auditLogger, outboundGuard)
+	deviceClock := &manualClock{now: time.Now()}
+	deviceUseCase := usecase.NewDeviceAuthorizationUseCase(repository.NewDeviceAuthorizationRepository(db), audit.NewAuditLogger(db), []byte(cfg.AppSecret),
+		usecase.DeviceOptions{Now: deviceClock.Now})
+	providerOpts = append([]utils2.ProviderOption{utils2.WithDeviceAuthorizations(deviceUseCase)}, providerOpts...)
 	provider := utils2.NewProvider(db, fositeCfg, keyMgr, clientRepo, jtiRepo, providerOpts...)
 	jwksCache := utils2.NewJWKSCache()
 	stateProvider := security.NewFederationStateProvider(cfg)
@@ -227,13 +234,23 @@ func setupOIDCE2EEnvWith(t *testing.T, providerOpts ...utils2.ProviderOption) *o
 
 	r.GET("/admin/login", adminHandler.GetLoginRequest)
 	r.PUT("/admin/login/accept", adminHandler.AcceptLoginRequest)
+	r.PUT("/admin/login/reject", adminHandler.RejectLoginRequest)
+	r.PUT("/admin/consent/reject", adminHandler.RejectConsentRequest)
 	r.GET("/admin/consent", adminHandler.GetConsentRequest)
 	r.PUT("/admin/consent/accept", adminHandler.AcceptConsentRequest)
 
 	cfg.ExternalLoginURL = cfg.BaseIssuerURL + "/admin/login"
 	cfg.ExternalConsentURL = cfg.BaseIssuerURL + "/admin/consent"
 
-	return &oidcE2EEnv{db: db, router: r, baseURL: cfg.BaseIssuerURL, cfg: cfg, keyMgr: keyMgr, state: stateProvider, saml: samlBuilderUseCase, oauth: oauthHandler}
+	oauthHandler.DeviceGrantEnabled = true
+	deviceHandler := handlers.NewDeviceHandler(oauthHandler, deviceUseCase, 0, 0)
+	r.POST("/t/:tenant_id/oauth2/device_authorization", deviceHandler.DeviceAuthorization)
+	r.GET("/t/:tenant_id/device", deviceHandler.DeviceVerify)
+	r.POST("/t/:tenant_id/device", deviceHandler.DeviceVerifySubmit)
+	r.GET("/t/:tenant_id/device/complete", deviceHandler.DeviceComplete)
+
+	return &oidcE2EEnv{db: db, router: r, baseURL: cfg.BaseIssuerURL, cfg: cfg, keyMgr: keyMgr, state: stateProvider, saml: samlBuilderUseCase, oauth: oauthHandler,
+		devices: deviceUseCase, deviceClock: deviceClock}
 }
 
 func parseLocationQuery(t *testing.T, loc string) url.Values {

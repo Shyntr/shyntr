@@ -121,6 +121,21 @@ func (c *OAuth2Client) normaliseKind() error {
 	return nil
 }
 
+// usesRedirectFlow reports whether the client uses the authorization-code flow:
+// it lists authorization_code, or lists no grant at all (the use case defaults an
+// empty list to authorization_code and refresh_token).
+func (c *OAuth2Client) usesRedirectFlow() bool {
+	if len(c.GrantTypes) == 0 {
+		return true
+	}
+	for _, gt := range c.GrantTypes {
+		if gt == "authorization_code" {
+			return true
+		}
+	}
+	return false
+}
+
 // IsWorkload reports whether the client is a machine (WORKLOAD) client.
 func (c *OAuth2Client) IsWorkload() bool { return c.ClientKind == ClientKindWorkload }
 
@@ -177,7 +192,10 @@ func (c *OAuth2Client) Validate() error {
 			}
 		}
 
-		if len(c.RedirectURIs) == 0 {
+		// A redirect URI is a property of the authorization-code flow. A client that
+		// lists only grants without a redirect (the RFC 8628 device grant, refresh)
+		// needs none.
+		if c.usesRedirectFlow() && len(c.RedirectURIs) == 0 {
 			return errors.New("at least one redirect_uri is required")
 		}
 	}

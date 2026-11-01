@@ -46,6 +46,7 @@ func SetupRouter(
 	km utils2.KeyManager,
 	federationState security.FederationStateProvider,
 	brandingUseCase usecase.BrandingUseCase,
+	deviceUseCase usecase.DeviceAuthorizationUseCase,
 ) (*gin.Engine, *gin.Engine) {
 	attrMapper := mapper.New()
 
@@ -68,6 +69,11 @@ func SetupRouter(
 	scopeHandler := handlers.NewScopeHandler(scopeUseCase)
 	outboundPolicyHandler := handlers.NewOutboundPolicyHandler(outboundPolicyUseCase)
 	passwordLoginHandler := handlers.NewPasswordLoginHandler(passwordLoginUseCase)
+	var deviceHandler *handlers.DeviceHandler
+	if deviceUseCase != nil {
+		deviceHandler = handlers.NewDeviceHandler(oauthHandler, deviceUseCase, cfg.DeviceVerificationRPS, cfg.DeviceVerificationBurst)
+		oauthHandler.DeviceGrantEnabled = true
+	}
 
 	public := gin.New()
 	public.Use(gin.Recovery())
@@ -141,6 +147,15 @@ func SetupRouter(
 			tOAuthGroup.POST("/revoke", oauthHandler.Revoke)
 			tOAuthGroup.POST("/introspect", oauthHandler.Introspect)
 			tOAuthGroup.GET("/logout", oauthHandler.Logout)
+			if deviceHandler != nil {
+				// RFC 8628 device authorization grant (slice S6a); tenant routes only.
+				tOAuthGroup.POST("/device_authorization", deviceHandler.DeviceAuthorization)
+			}
+		}
+		if deviceHandler != nil {
+			tenantGroup.GET("/device", deviceHandler.DeviceVerify)
+			tenantGroup.POST("/device", deviceHandler.DeviceVerifySubmit)
+			tenantGroup.GET("/device/complete", deviceHandler.DeviceComplete)
 		}
 
 		samlGroup := tenantGroup.Group("/saml")

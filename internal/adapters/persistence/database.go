@@ -69,6 +69,7 @@ func MigrateDB(db *gorm.DB) error {
 		&models.ScopeGORM{},
 		&models.AuditLogGORM{},
 		&models.OutboundPolicyGORM{},
+		&models.DeviceAuthorizationGORM{},
 		&models.TenantBrandingGORM{},
 		&models.PasswordLoginEndpointGORM{},
 		&models.PasswordLoginAssignmentGORM{},

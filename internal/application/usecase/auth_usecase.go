@@ -24,6 +24,10 @@ type AuthUseCase interface {
 	MarkLoginAsProviderStarted(ctx context.Context, challenge, provider, connectionID string, providerContext map[string]interface{}, actorIP, userAgent string) error
 	CompleteProviderLogin(ctx context.Context, challenge, subject, connectionName, providerType string, contextData map[string]interface{}, actorIP, userAgent string) (*model.LoginRequest, error)
 	MarkLoginRequestConsumed(ctx context.Context, id string) error
+	// LoginRequestState returns a login request of the tenant whatever its state
+	// (active, accepted, rejected, consumed). It is for flows that must tell a
+	// rejected login apart, such as the RFC 8628 device flow.
+	LoginRequestState(ctx context.Context, tenantID, id string) (*model.LoginRequest, error)
 
 	CreateConsentRequest(ctx context.Context, req *model.ConsentRequest) (*model.ConsentRequest, error)
 	GetConsentRequest(ctx context.Context, challenge string) (*model.ConsentRequest, error)
@@ -239,6 +243,17 @@ func (u *authUseCase) MarkLoginRequestConsumed(ctx context.Context, id string) e
 	req.Active = false
 	req.Authenticated = false
 	return u.repo.UpdateLoginRequest(ctx, req)
+}
+
+func (u *authUseCase) LoginRequestState(ctx context.Context, tenantID, id string) (*model.LoginRequest, error) {
+	req, err := u.repo.GetLoginRequest(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if tenantID == "" || req.TenantID != tenantID {
+		return nil, errors.New("login request not found")
+	}
+	return req, nil
 }
 
 // --- Consent Request Methods ---

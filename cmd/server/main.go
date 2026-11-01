@@ -1230,8 +1230,12 @@ func runServer() {
 				zap.Bool("serving_last_good_bundle", haveLastGood), zap.Error(err))
 		},
 	})
+	// RFC 8628 device authorization grant (slice S6a): the codes are hashed with a
+	// key derived from APP_SECRET.
+	deviceUseCase := usecase.NewDeviceAuthorizationUseCase(repository.NewDeviceAuthorizationRepository(db), auditLogger, []byte(cfg.AppSecret),
+		usecase.DeviceOptions{TTL: cfg.DeviceCodeTTL, MaxWrongCodes: cfg.DeviceUserCodeMaxAttempts})
 	provider := utils2.NewProvider(db, fositeConfig, keyMgr, clientRepository, jtiRepository,
-		utils2.WithClockSkew(cfg.ClockSkew), utils2.WithTrustBundles(trustBundles))
+		utils2.WithClockSkew(cfg.ClockSkew), utils2.WithTrustBundles(trustBundles), utils2.WithDeviceAuthorizations(deviceUseCase))
 	auth2ClientUseCase := usecase.NewOAuth2ClientUseCase(clientRepository, connectionRepository, tenantRepository, auditLogger, fositeSecretHasher, keyMgr, outboundGuard, cfg)
 	authUseCase := usecase.NewAuthUseCase(requestRepository, auditLogger)
 	tenantUseCase := usecase.NewTenantUseCase(tenantRepository, auditLogger, scopeRepository)
@@ -1256,7 +1260,7 @@ func runServer() {
 
 	publicRouter, adminRouter := router.SetupRouter(auth2ClientUseCase, authUseCase, tenantUseCase, auditUseCase, clientUseCase,
 		connectionUseCase, samlConnectionUseCase, ldapConnectionUseCase, managementUseCase, sessionUseCase, webhookUseCase, builderUseCase, healthUseCase,
-		scopeUseCase, outboundPolicyUseCase, passwordLoginUseCase, outboundGuard, auditLogger, fositeConfig, cfg, provider, keyMgr, federationStateProvider, brandingUseCase)
+		scopeUseCase, outboundPolicyUseCase, passwordLoginUseCase, outboundGuard, auditLogger, fositeConfig, cfg, provider, keyMgr, federationStateProvider, brandingUseCase, deviceUseCase)
 
 	worker.StartCleanupJob(db, keyMgr)
 	swaggerRouter := router.SetupSwaggerRouter()

@@ -63,6 +63,12 @@ func cleanupExpiredData(db *gorm.DB) {
 		logger.Log.Error("Cleanup failed: ConsentRequest", zap.Error(err))
 	}
 
+	// RFC 8628 device authorizations: kept for the login/consent horizon past their
+	// expiry, so a late poll still reads expired_token rather than invalid_grant.
+	if err := db.Where("expires_at < ?", expirationHorizon).Delete(&models.DeviceAuthorizationGORM{}).Error; err != nil {
+		logger.Log.Error("Cleanup failed: DeviceAuthorization", zap.Error(err))
+	}
+
 	webhookRetention := now.Add(-7 * 24 * time.Hour)
 	if err := db.Where("created_at < ?", webhookRetention).Delete(&models.WebhookEventGORM{}).Error; err != nil {
 		logger.Log.Error("Cleanup failed: WebhookEvent", zap.Error(err))
