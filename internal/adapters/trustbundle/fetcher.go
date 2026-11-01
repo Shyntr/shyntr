@@ -54,6 +54,10 @@ func (f *Fetcher) Fetch(ctx context.Context, tenantID, uri string) ([]byte, erro
 		client = f.Guard.NewHTTPClient(ctx, tenantID, model.OutboundTargetSPIFFEBundle, policy)
 	}
 	client = enforceWebPKI(client)
+	// The client and its transport are built for this one fetch: close the
+	// kept-alive connection afterwards, or every refresh would leave a socket and
+	// its transport goroutines behind.
+	defer client.CloseIdleConnections()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

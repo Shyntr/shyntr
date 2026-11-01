@@ -349,3 +349,30 @@ func TestCache_CancelledCallerDoesNotPoisonTheCache(t *testing.T) {
 	_, err = c.Authorities(context.Background(), "tenant-a", uri)
 	require.NoError(t, err, "the next caller fetches again instead of reading a recorded failure")
 }
+
+// A caller that passed the freshness check before another caller stored a result
+// must not fetch again once it owns the refresh: the stored deadline (refresh
+// interval or failure backoff) still applies (Codex review on #78).
+func TestCache_RefreshRechecksTheDeadlineAfterTakingOwnership(t *testing.T) {
+	a := pki.NewCA(t, "authority A")
+	clk := &clock{now: time.Unix(1_800_000_000, 0)}
+
+	t.Run("failure backoff", func(t *testing.T) {
+		f := &fakeFetcher{}
+		f.set(nil, errors.New("connection refused"))
+		c := newCache(f, clk)
+		_, err := c.Authorities(context.Background(), "tenant-a", uri)
+		require.ErrorIs(t, err, trustbundle.ErrUnavailable)
+		require.NoError(t, c.RefreshForTest(context.Background(), "tenant-a", uri))
+		assert.Equal(t, int64(1), f.calls.Load(), "the recorded failure is shared, not fetched again")
+	})
+	t.Run("fresh bundle", func(t *testing.T) {
+		f := &fakeFetcher{}
+		f.set(bundleJSON(t, 300, x509Key(a.Cert)), nil)
+		c := newCache(f, clk)
+		_, err := c.Authorities(context.Background(), "tenant-a", uri)
+		require.NoError(t, err)
+		require.NoError(t, c.RefreshForTest(context.Background(), "tenant-a", uri))
+		assert.Equal(t, int64(1), f.calls.Load(), "a bundle within its refresh interval is not fetched again")
+	})
+}

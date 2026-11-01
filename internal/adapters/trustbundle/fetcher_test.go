@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Shyntr/shyntr/internal/adapters/trustbundle"
 	"github.com/Shyntr/shyntr/internal/application/security"
@@ -156,4 +159,40 @@ func TestFetcher(t *testing.T) {
 		var unknown x509.UnknownAuthorityError
 		assert.True(t, errors.As(err, &unknown), "want an unknown-authority error, got %v", err)
 	})
+}
+
+// Each fetch builds its own client, so it must not leave a kept-alive connection
+// behind: repeated refreshes would otherwise accumulate sockets and transport
+// goroutines until the endpoint closes them (Codex review on #78).
+func TestFetcher_ClosesItsConnection(t *testing.T) {
+	var mu sync.Mutex
+	open := map[net.Conn]bool{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(bundleDoc))
+	}))
+	srv.Config.ConnState = func(c net.Conn, s http.ConnState) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch s {
+		case http.StateNew:
+			open[c] = true
+		case http.StateClosed, http.StateHijacked:
+			delete(open, c)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	repo := policyRepo{policies: map[string]*model.OutboundPolicy{"local/" + string(model.OutboundTargetSPIFFEBundle): loopbackPolicy("https")}}
+	guard := security.NewOutboundGuard(repo, false)
+	fetcher := &trustbundle.Fetcher{Guard: guard, Client: trusting(guard, srv)}
+	for i := 0; i < 3; i++ {
+		_, err := fetcher.Fetch(context.Background(), "local", srv.URL+"/bundle.json")
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(open) == 0
+	}, 2*time.Second, 10*time.Millisecond, "no connection is left open after the fetches")
 }

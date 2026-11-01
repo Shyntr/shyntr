@@ -202,6 +202,14 @@ func (c *Cache) refresh(ctx context.Context, key cacheKey) error {
 		c.inflightMu.Unlock()
 	}()
 
+	// The caller checked freshness before taking ownership; another caller may have
+	// stored a result in between. Its deadline (refresh interval or failure
+	// backoff) still holds, so the recorded result is shared instead of fetched
+	// again.
+	if entry, ok := c.lookup(key); ok && c.opts.Now().Before(entry.nextFetch) {
+		return nil
+	}
+
 	// A caller whose request ended does not decide the cached state: the fetch
 	// failure is not recorded, and the next caller fetches again.
 	bundle, err := c.fetch(ctx, key)
