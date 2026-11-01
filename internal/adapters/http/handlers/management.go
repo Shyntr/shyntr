@@ -390,6 +390,8 @@ func (h *ManagementHandler) CreateClient(c *gin.Context) {
 		SubjectType:              req.SubjectType,
 		JSONWebKeys:              req.JWKS,
 		JwksURI:                  req.JwksURI,
+		TLSClientAuthSANURI:      req.TLSClientAuthSANURI,
+		TLSClientTrustAnchor:     req.TLSClientTrustAnchor,
 		ExchangeMaxTTL:           req.ExchangeMaxTTL,
 		ExchangeAllowedAudiences: req.ExchangeAllowedAudiences,
 		AllowedSubjectTokenTypes: req.AllowedSubjectTokenTypes,
@@ -549,6 +551,15 @@ func (h *ManagementHandler) UpdateClient(c *gin.Context) {
 	clientToSave.JwksURI = req.JwksURI
 	if clientToSave.JwksURI == "" {
 		clientToSave.JwksURI = client.JwksURI
+	}
+	// tls_client_auth metadata: take the request's, else keep the stored values.
+	clientToSave.TLSClientAuthSANURI = req.TLSClientAuthSANURI
+	if clientToSave.TLSClientAuthSANURI == "" {
+		clientToSave.TLSClientAuthSANURI = client.TLSClientAuthSANURI
+	}
+	clientToSave.TLSClientTrustAnchor = req.TLSClientTrustAnchor
+	if clientToSave.TLSClientTrustAnchor == "" {
+		clientToSave.TLSClientTrustAnchor = client.TLSClientTrustAnchor
 	}
 
 	// Secret handling (Keep existing if not changed)

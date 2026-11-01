@@ -1,0 +1,11 @@
+{
+  "tenant_id": "conformance",
+  "client_id": "sts-conformance-mtls",
+  "name": "STS conformance mTLS agent",
+  "client_kind": "WORKLOAD",
+  "token_endpoint_auth_method": "tls_client_auth",
+  "tls_client_auth_san_uri": "spiffe://conformance/agent-mtls",
+  "tls_client_trust_anchor": "__MTLS_TRUST_ANCHOR__",
+  "grant_types": ["client_credentials"],
+  "scopes": ["openid", "profile"]
+}

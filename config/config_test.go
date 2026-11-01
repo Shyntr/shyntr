@@ -68,3 +68,33 @@ func TestConfig_ValidateRuntimeTuning(t *testing.T) {
 	disabled.TokenAuthFailureRPS, disabled.TokenAuthFailureBurst = 0, 0
 	assert.NoError(t, disabled.ValidateRuntimeTuning(), "burst is irrelevant when the limiter is off")
 }
+
+func TestConfig_MTLSSettings(t *testing.T) {
+	base := config.Config{ClockSkew: time.Minute, TokenRateLimitRPS: 10, TokenRateLimitBurst: 20,
+		TokenAuthFailureRPS: 1, TokenAuthFailureBurst: 10, JWKSCacheMaxAge: 5 * time.Minute,
+		BaseIssuerURL: "http://id.example.test:7496"}
+	require.NoError(t, base.ValidateRuntimeTuning())
+	assert.False(t, base.MTLSEnabled(), "disabled by default")
+
+	enabled := base
+	enabled.MTLSPort, enabled.MTLSCertFile, enabled.MTLSKeyFile = 7443, "/tls/server.pem", "/tls/server.key"
+	require.NoError(t, enabled.ValidateRuntimeTuning())
+	assert.True(t, enabled.MTLSEnabled())
+	assert.Equal(t, "https://id.example.test:7443", enabled.MTLSAliasBase(), "derived from the issuer host")
+
+	enabled.MTLSBaseURL = "https://mtls.example.test/"
+	require.NoError(t, enabled.ValidateRuntimeTuning())
+	assert.Equal(t, "https://mtls.example.test", enabled.MTLSAliasBase())
+
+	for name, mutate := range map[string]func(*config.Config){
+		"port without certificate": func(c *config.Config) { c.MTLSCertFile = "" },
+		"port without key":         func(c *config.Config) { c.MTLSKeyFile = "" },
+		"plain http base URL":      func(c *config.Config) { c.MTLSBaseURL = "http://mtls.example.test" },
+		"port out of range":        func(c *config.Config) { c.MTLSPort = 70000 },
+	} {
+		c := enabled
+		c.MTLSBaseURL = ""
+		mutate(&c)
+		assert.Error(t, c.ValidateRuntimeTuning(), name)
+	}
+}

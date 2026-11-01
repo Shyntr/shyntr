@@ -48,39 +48,45 @@ const (
 )
 
 type OAuth2Client struct {
-	ID                          string              `json:"client_id"`
-	TenantID                    string              `json:"tenant_id"`
-	Name                        string              `json:"name"`
-	AppID                       string              `json:"app_id"`
-	Secret                      string              `json:"client_secret"`
-	RedirectURIs                []string            `json:"redirect_uris"`
-	GrantTypes                  []string            `json:"grant_types"`
-	ResponseTypes               []string            `json:"response_types"`
-	ResponseModes               []string            `json:"response_modes"`
-	Scopes                      []string            `json:"scopes"`
-	Audience                    []string            `json:"audience"`
-	Public                      bool                `json:"public"`
-	ClientKind                  ClientKind          `json:"client_kind"`
-	TokenEndpointAuthMethod     string              `json:"token_endpoint_auth_method"`
-	EnforcePKCE                 bool                `json:"enforce_pkce"`
-	AllowedCORSOrigins          []string            `json:"allowed_cors_origins"`
-	PostLogoutRedirectURIs      []string            `json:"post_logout_redirect_uris"`
-	JSONWebKeys                 *jose.JSONWebKeySet `json:"-"`
-	JwksURI                     string              `json:"jwks_uri,omitempty"`
-	IDTokenEncryptedResponseAlg string              `json:"id_token_encrypted_response_alg,omitempty"`
-	IDTokenEncryptedResponseEnc string              `json:"id_token_encrypted_response_enc,omitempty"`
-	SkipConsent                 bool                `json:"skip_consent"`
-	SubjectType                 string              `json:"subject_type"`
-	BackchannelLogoutURI        string              `json:"backchannel_logout_uri"`
-	AccessTokenLifespan         string              `json:"access_token_lifespan,omitempty"`
-	IDTokenLifespan             string              `json:"id_token_lifespan,omitempty"`
-	RefreshTokenLifespan        string              `json:"refresh_token_lifespan,omitempty"`
-	ExchangeMaxTTL              string              `json:"exchange_max_ttl,omitempty"`
-	ExchangeAllowedAudiences    []string            `json:"exchange_allowed_audiences"`
-	AllowedSubjectTokenTypes    []string            `json:"allowed_subject_token_types"`
-	TAPPolicy                   *TAPPolicy          `json:"tap_policy,omitempty"`
-	CreatedAt                   time.Time           `json:"created_at"`
-	UpdatedAt                   time.Time           `json:"updated_at,omitempty"`
+	ID                      string              `json:"client_id"`
+	TenantID                string              `json:"tenant_id"`
+	Name                    string              `json:"name"`
+	AppID                   string              `json:"app_id"`
+	Secret                  string              `json:"client_secret"`
+	RedirectURIs            []string            `json:"redirect_uris"`
+	GrantTypes              []string            `json:"grant_types"`
+	ResponseTypes           []string            `json:"response_types"`
+	ResponseModes           []string            `json:"response_modes"`
+	Scopes                  []string            `json:"scopes"`
+	Audience                []string            `json:"audience"`
+	Public                  bool                `json:"public"`
+	ClientKind              ClientKind          `json:"client_kind"`
+	TokenEndpointAuthMethod string              `json:"token_endpoint_auth_method"`
+	EnforcePKCE             bool                `json:"enforce_pkce"`
+	AllowedCORSOrigins      []string            `json:"allowed_cors_origins"`
+	PostLogoutRedirectURIs  []string            `json:"post_logout_redirect_uris"`
+	JSONWebKeys             *jose.JSONWebKeySet `json:"-"`
+	JwksURI                 string              `json:"jwks_uri,omitempty"`
+	// TLSClientAuthSANURI is the exact URI SAN a tls_client_auth client presents
+	// (RFC 8705 §2.1.2); TLSClientTrustAnchor is the PEM of the CA certificate(s) its
+	// certificate must chain to. Both are restrict-only and used by tls_client_auth
+	// only (slice S4).
+	TLSClientAuthSANURI         string     `json:"tls_client_auth_san_uri,omitempty"`
+	TLSClientTrustAnchor        string     `json:"tls_client_trust_anchor,omitempty"`
+	IDTokenEncryptedResponseAlg string     `json:"id_token_encrypted_response_alg,omitempty"`
+	IDTokenEncryptedResponseEnc string     `json:"id_token_encrypted_response_enc,omitempty"`
+	SkipConsent                 bool       `json:"skip_consent"`
+	SubjectType                 string     `json:"subject_type"`
+	BackchannelLogoutURI        string     `json:"backchannel_logout_uri"`
+	AccessTokenLifespan         string     `json:"access_token_lifespan,omitempty"`
+	IDTokenLifespan             string     `json:"id_token_lifespan,omitempty"`
+	RefreshTokenLifespan        string     `json:"refresh_token_lifespan,omitempty"`
+	ExchangeMaxTTL              string     `json:"exchange_max_ttl,omitempty"`
+	ExchangeAllowedAudiences    []string   `json:"exchange_allowed_audiences"`
+	AllowedSubjectTokenTypes    []string   `json:"allowed_subject_token_types"`
+	TAPPolicy                   *TAPPolicy `json:"tap_policy,omitempty"`
+	CreatedAt                   time.Time  `json:"created_at"`
+	UpdatedAt                   time.Time  `json:"updated_at,omitempty"`
 }
 
 // normaliseKind derives client_kind for rows and requests that predate the field and
@@ -133,6 +139,15 @@ func (c *OAuth2Client) Validate() error {
 		}
 	}
 
+	if c.TokenEndpointAuthMethod == TokenEndpointAuthSelfSignedTLSClient {
+		return errors.New("self_signed_tls_client_auth is not supported; use tls_client_auth with a trust anchor")
+	}
+	if c.UsesTLSClientAuth() {
+		if err := c.validateTLSClientAuth(); err != nil {
+			return err
+		}
+	}
+
 	if c.ClientKind == ClientKindWorkload {
 		if err := c.validateWorkload(); err != nil {
 			return err
@@ -146,7 +161,7 @@ func (c *OAuth2Client) Validate() error {
 			if c.TokenEndpointAuthMethod != "none" {
 				return errors.New("public clients must use 'none' as token_endpoint_auth_method")
 			}
-		} else {
+		} else if !c.UsesTLSClientAuth() {
 			if c.Secret == "" {
 				return errors.New("confidential clients must have a hashed secret")
 			}
@@ -186,8 +201,8 @@ func (c *OAuth2Client) Validate() error {
 			return err
 		}
 		if c.TAPPolicy.Enabled {
-			if c.TokenEndpointAuthMethod != "private_key_jwt" {
-				return errors.New("tap_policy.enabled requires token_endpoint_auth_method 'private_key_jwt'")
+			if c.TokenEndpointAuthMethod != "private_key_jwt" && !c.UsesTLSClientAuth() {
+				return errors.New("tap_policy.enabled requires token_endpoint_auth_method 'private_key_jwt' or 'tls_client_auth'")
 			}
 			if c.JSONWebKeys == nil && strings.TrimSpace(c.JwksURI) == "" {
 				return errors.New("tap_policy.enabled requires a registered jwks or jwks_uri")
@@ -223,13 +238,13 @@ func (c *OAuth2Client) validateWorkload() error {
 	}
 	switch c.TokenEndpointAuthMethod {
 	case "private_key_jwt":
-	case "tls_client_auth", "self_signed_tls_client_auth":
-		return errors.New("workload clients cannot use tls_client_auth yet (mTLS client authentication is design study slice S4)")
+		if c.JSONWebKeys == nil && strings.TrimSpace(c.JwksURI) == "" {
+			return errors.New("workload clients require a registered jwks or jwks_uri")
+		}
+	case TokenEndpointAuthTLSClient:
+		// validated above: SAN URI and trust anchor; a jwks is needed only for TAP.
 	default:
-		return errors.New("workload clients must use token_endpoint_auth_method 'private_key_jwt'")
-	}
-	if c.JSONWebKeys == nil && strings.TrimSpace(c.JwksURI) == "" {
-		return errors.New("workload clients require a registered jwks or jwks_uri")
+		return errors.New("workload clients must use token_endpoint_auth_method 'private_key_jwt' or 'tls_client_auth'")
 	}
 	// PKCE is a user-agent concern; it is not applicable to a workload.
 	c.EnforcePKCE = false

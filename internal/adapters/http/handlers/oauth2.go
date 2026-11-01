@@ -1129,7 +1129,13 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 		grantTypes = append(grantTypes, model.GrantTypeTokenExchange)
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	authMethods := []string{"client_secret_basic", "client_secret_post", "private_key_jwt", "none"}
+	mtlsEnabled := h.Config != nil && h.Config.MTLSEnabled()
+	if mtlsEnabled {
+		authMethods = append(authMethods, model.TokenEndpointAuthTLSClient)
+	}
+
+	doc := gin.H{
 		"issuer":                 issuer,
 		"authorization_endpoint": makeURL("/oauth2/auth"),
 		"token_endpoint":         makeURL("/oauth2/token"),
@@ -1155,12 +1161,25 @@ func (h *OAuth2Handler) Discover(c *gin.Context) {
 
 		"scopes_supported": []string{"openid", "offline_access", "profile", "email", "address", "phone"},
 
-		"token_endpoint_auth_methods_supported":            []string{"client_secret_basic", "client_secret_post", "private_key_jwt", "none"},
+		"token_endpoint_auth_methods_supported":            authMethods,
 		"token_endpoint_auth_signing_alg_values_supported": []string{"RS256", "PS256", "ES256"},
 
 		"claims_supported": []string{"sub", "iss", "tenant_id", "name", "email", "email_verified", "phone_number", "address", "auth_time"},
 
 		"display_values_supported": []string{"page", "popup"},
 		"ui_locales_supported":     []string{"en-US"},
-	})
+	}
+	if mtlsEnabled {
+		// RFC 8705 §5: the endpoints a client reaches on the mutual-TLS listener. Only
+		// the endpoints whose client authentication runs through Shyntr's strategy are
+		// aliased (token and revocation); fosite's introspection authenticates by Basic
+		// or Bearer only. Access tokens are not certificate-bound (no cnf).
+		alias := h.Config.MTLSAliasBase() + strings.TrimPrefix(issuer, strings.TrimRight(h.Config.BaseIssuerURL, "/"))
+		doc["mtls_endpoint_aliases"] = gin.H{
+			"token_endpoint":      alias + "/oauth2/token",
+			"revocation_endpoint": alias + "/oauth2/revoke",
+		}
+		doc["tls_client_certificate_bound_access_tokens"] = false
+	}
+	c.JSON(http.StatusOK, doc)
 }

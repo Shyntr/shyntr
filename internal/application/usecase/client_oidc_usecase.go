@@ -440,6 +440,13 @@ func (u *oauth2ClientUseCase) CreateClient(ctx context.Context, client *model.OA
 			return nil, "", errors.New("workload clients cannot have a client_secret")
 		}
 		client.Secret = ""
+	} else if client.UsesTLSClientAuth() {
+		// tls_client_auth authenticates with a certificate only (RFC 8705 §2.1): never
+		// mint a secret for it, and refuse one that was supplied.
+		if unhashedSecret != "" {
+			return nil, "", errors.New("tls_client_auth clients cannot have a client_secret")
+		}
+		client.Secret = ""
 	} else if !client.Public {
 		if unhashedSecret == "" {
 			unhashedSecret, _ = utils.GenerateRandomHex(16)
@@ -503,6 +510,13 @@ func (u *oauth2ClientUseCase) UpdateClient(ctx context.Context, client *model.OA
 		// it, and refuse one that was supplied so Validate() can report it.
 		if unhashedSecret != "" {
 			return nil, "", errors.New("workload clients cannot have a client_secret")
+		}
+		client.Secret = ""
+	} else if client.UsesTLSClientAuth() {
+		// tls_client_auth authenticates with a certificate only (RFC 8705 §2.1): never
+		// mint a secret for it, and refuse one that was supplied.
+		if unhashedSecret != "" {
+			return nil, "", errors.New("tls_client_auth clients cannot have a client_secret")
 		}
 		client.Secret = ""
 	} else if !client.Public {

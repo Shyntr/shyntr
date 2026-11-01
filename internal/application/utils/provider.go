@@ -100,6 +100,12 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 	tenantConfig.TokenURL = baseURL + "/t/" + tenantID + "/oauth2/token"
 
 	store := iam.NewFositeStore(p.db, p.clientRepo, p.jtiRepo)
+	// RFC 8705 tls_client_auth (slice S4): a strategy that authenticates clients
+	// registered with tls_client_auth by their certificate and hands every other
+	// request to fosite's default, unchanged. The default exists only once the
+	// provider is composed, so it is attached right after Compose below.
+	clientAuth := &iam.TLSClientAuthStrategy{Clients: store}
+	tenantConfig.ClientAuthenticationStrategy = clientAuth.Authenticate
 	// Key ring model (design study S-ALG):
 	//   - Generate: one KidSigner per algorithm. One lookup yields both the signing key
 	//     and its JWKS kid, so every JWT fosite signs carries the kid of the key that
@@ -163,6 +169,10 @@ func (p *Provider) GetFosite(tenantID string) fosite.OAuth2Provider {
 			RemoteKeys:    p.jwksCache,
 		}),
 	)
+
+	if f, ok := oauth2Provider.(*fosite.Fosite); ok {
+		clientAuth.Default = f.DefaultClientAuthenticationStrategy
+	}
 
 	p.tenantFosite.Store(tenantID, oauth2Provider)
 	return oauth2Provider

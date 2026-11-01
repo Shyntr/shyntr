@@ -263,4 +263,9 @@ The suite proves these assertions:
 - The client's own `client_credentials` token has the RFC 9068 §2.2 shape: `typ`
   `at+jwt`, the tenant `iss`, `client_id` and `sub` equal to the client, `scp`,
   `jti`, `iat` and `exp` (slice S7c).
+- A WORKLOAD client registered with `tls_client_auth` (RFC 8705 §2.1) gets a
+  `client_credentials` token on the mutual-TLS listener advertised in
+  `mtls_endpoint_aliases`, with a certificate that chains to its own trust anchor
+  and carries its registered URI SAN. Without a certificate it is refused with
+  `invalid_client` (slice S4).
 

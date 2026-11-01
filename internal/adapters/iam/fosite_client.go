@@ -45,6 +45,11 @@ type ExtendedClient struct {
 
 	// ClientKind is CONFIDENTIAL, PUBLIC or WORKLOAD.
 	ClientKind model.ClientKind `json:"client_kind,omitempty"`
+
+	// TLSClientAuthSANURI and TLSClientTrustAnchor are the tls_client_auth metadata
+	// (RFC 8705 §2.1, slice S4): the exact URI SAN and the PEM CA anchor.
+	TLSClientAuthSANURI  string `json:"tls_client_auth_san_uri,omitempty"`
+	TLSClientTrustAnchor string `json:"tls_client_trust_anchor,omitempty"`
 }
 
 var _ fosite.Client = (*ExtendedClient)(nil)
@@ -205,6 +210,8 @@ func ToFositeClient(c *model.OAuth2Client) fosite.Client {
 		},
 		JSONWebKeys:                 c.JSONWebKeys,
 		JwksURI:                     c.JwksURI,
+		TLSClientAuthSANURI:         c.TLSClientAuthSANURI,
+		TLSClientTrustAnchor:        c.TLSClientTrustAnchor,
 		IDTokenEncryptedResponseAlg: c.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: c.IDTokenEncryptedResponseEnc,
 		PostLogoutRedirectURIs:      c.PostLogoutRedirectURIs,

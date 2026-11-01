@@ -58,6 +58,8 @@ type OAuth2ClientGORM struct {
 	PostLogoutRedirectURIs      pq.StringArray `gorm:"type:text[]"`
 	JSONWebKeys                 JSONB          `gorm:"column:json_web_keys;type:jsonb"`
 	JwksURI                     string         `gorm:"type:text"`
+	TLSClientAuthSANURI         string         `gorm:"column:tls_client_auth_san_uri;type:text"`
+	TLSClientTrustAnchor        string         `gorm:"column:tls_client_trust_anchor;type:text"`
 	IDTokenEncryptedResponseAlg string         `gorm:"type:varchar(50)"`
 	IDTokenEncryptedResponseEnc string         `gorm:"type:varchar(50)"`
 	SkipConsent                 bool           `gorm:"default:false"`
@@ -111,6 +113,8 @@ func (m *OAuth2ClientGORM) ToDomain() *model.OAuth2Client {
 		PostLogoutRedirectURIs:      m.PostLogoutRedirectURIs,
 		JSONWebKeys:                 jwks,
 		JwksURI:                     m.JwksURI,
+		TLSClientAuthSANURI:         m.TLSClientAuthSANURI,
+		TLSClientTrustAnchor:        m.TLSClientTrustAnchor,
 		IDTokenEncryptedResponseAlg: m.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: m.IDTokenEncryptedResponseEnc,
 		SkipConsent:                 m.SkipConsent,
@@ -159,6 +163,8 @@ func FromDomainOAuth2Client(e *model.OAuth2Client) *OAuth2ClientGORM {
 		PostLogoutRedirectURIs:      e.PostLogoutRedirectURIs,
 		JSONWebKeys:                 jwksBytes,
 		JwksURI:                     e.JwksURI,
+		TLSClientAuthSANURI:         e.TLSClientAuthSANURI,
+		TLSClientTrustAnchor:        e.TLSClientTrustAnchor,
 		IDTokenEncryptedResponseAlg: e.IDTokenEncryptedResponseAlg,
 		IDTokenEncryptedResponseEnc: e.IDTokenEncryptedResponseEnc,
 		SkipConsent:                 e.SkipConsent,

@@ -1,9 +1,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Shyntr/shyntr/pkg/consts"
@@ -47,6 +52,15 @@ type Config struct {
 	TokenAuthFailureBurst int     `mapstructure:"TOKEN_AUTH_FAILURE_BURST"`
 	// JWKSCacheMaxAge is the Cache-Control max-age of the JWKS document.
 	JWKSCacheMaxAge time.Duration `mapstructure:"JWKS_CACHE_MAX_AGE"`
+	// MTLSPort enables the opt-in mutual-TLS public listener for RFC 8705
+	// tls_client_auth (slice S4); 0 disables it. MTLSCertFile and MTLSKeyFile are
+	// its server certificate and key. MTLSBaseURL is the externally visible base URL
+	// of that listener, used for mtls_endpoint_aliases; empty derives
+	// https://<issuer host>:<MTLS_PORT>.
+	MTLSPort     int    `mapstructure:"MTLS_PORT"`
+	MTLSCertFile string `mapstructure:"MTLS_CERT_FILE"`
+	MTLSKeyFile  string `mapstructure:"MTLS_KEY_FILE"`
+	MTLSBaseURL  string `mapstructure:"MTLS_BASE_URL"`
 
 	// Database Connection Pool
 	DBMaxIdleConns int `mapstructure:"DB_MAX_IDLE_CONNS"`
@@ -96,6 +110,7 @@ func LoadConfig() *Config {
 	viper.SetDefault("TOKEN_AUTH_FAILURE_RPS", 1)
 	viper.SetDefault("TOKEN_AUTH_FAILURE_BURST", 10)
 	viper.SetDefault("JWKS_CACHE_MAX_AGE", "5m")
+	viper.SetDefault("MTLS_PORT", 0)
 
 	viper.SetDefault("DB_MAX_IDLE_CONNS", 20)
 	viper.SetDefault("DB_MAX_OPEN_CONNS", 80)
@@ -128,6 +143,10 @@ func LoadConfig() *Config {
 	mustBind("TOKEN_AUTH_FAILURE_RPS")
 	mustBind("TOKEN_AUTH_FAILURE_BURST")
 	mustBind("JWKS_CACHE_MAX_AGE")
+	mustBind("MTLS_PORT")
+	mustBind("MTLS_CERT_FILE")
+	mustBind("MTLS_KEY_FILE")
+	mustBind("MTLS_BASE_URL")
 	mustBind("DB_MAX_IDLE_CONNS")
 	mustBind("DB_MAX_OPEN_CONNS")
 
@@ -180,7 +199,37 @@ func (c *Config) ValidateRuntimeTuning() error {
 	if c.JWKSCacheMaxAge < 0 || c.JWKSCacheMaxAge > 24*time.Hour {
 		return fmt.Errorf("JWKS_CACHE_MAX_AGE must be within [0, 24h], got %s", c.JWKSCacheMaxAge)
 	}
+	if c.MTLSPort < 0 || c.MTLSPort > 65535 {
+		return fmt.Errorf("MTLS_PORT must be within [0, 65535], got %d", c.MTLSPort)
+	}
+	if c.MTLSEnabled() {
+		if strings.TrimSpace(c.MTLSCertFile) == "" || strings.TrimSpace(c.MTLSKeyFile) == "" {
+			return errors.New("MTLS_PORT is set: MTLS_CERT_FILE and MTLS_KEY_FILE are required")
+		}
+		if c.MTLSBaseURL != "" {
+			u, err := url.Parse(c.MTLSBaseURL)
+			if err != nil || u.Scheme != "https" || u.Host == "" {
+				return errors.New("MTLS_BASE_URL must be an absolute https URL")
+			}
+		}
+	}
 	return nil
+}
+
+// MTLSEnabled reports whether the mutual-TLS listener is configured (slice S4).
+func (c *Config) MTLSEnabled() bool { return c.MTLSPort > 0 }
+
+// MTLSAliasBase is the externally visible base URL of the mutual-TLS listener: the
+// configured MTLS_BASE_URL, else https://<host of BASE_ISSUER_URL>:<MTLS_PORT>.
+func (c *Config) MTLSAliasBase() string {
+	if c.MTLSBaseURL != "" {
+		return strings.TrimRight(c.MTLSBaseURL, "/")
+	}
+	host := "localhost"
+	if u, err := url.Parse(c.BaseIssuerURL); err == nil && u.Hostname() != "" {
+		host = u.Hostname()
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(c.MTLSPort))
 }
 
 func mustBind(key string) {

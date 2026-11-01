@@ -1,7 +1,10 @@
 // Command keygen prepares the STS conformance fixture (quickstart/conformance):
-// fresh Shyntr signing seeds, a fresh app secret and database password, and one EC
-// P-256 key for the test client. Every secret goes into the gitignored keys
-// directory; the seed template only receives the client's public JWKS.
+// fresh Shyntr signing seeds, a fresh app secret and database password, one EC
+// P-256 key for the test client, and a test PKI for RFC 8705 tls_client_auth
+// (slice S4): a CA, a client certificate with the URI SAN MTLSClientSAN, and a
+// server certificate for the mTLS listener (localhost, 127.0.0.1). Every secret goes
+// into the gitignored keys directory; seed templates receive only public material
+// (the client's public JWKS and the CA certificate as trust anchor).
 //
 //	go run ./test/conformance/keygen -dir quickstart/conformance
 package main
@@ -12,6 +15,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -19,9 +23,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/big"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 )
@@ -29,7 +37,14 @@ import (
 // ClientKeyID is the kid of the test client's key, shared with the suite.
 const ClientKeyID = "conformance-client-es256"
 
-const jwksPlaceholder = `"__CLIENT_JWKS__"`
+// MTLSClientSAN is the URI SAN of the test client certificate, shared with the
+// suite and the seed template.
+const MTLSClientSAN = "spiffe://conformance/agent-mtls"
+
+const (
+	jwksPlaceholder   = `"__CLIENT_JWKS__"`
+	anchorPlaceholder = `"__MTLS_TRUST_ANCHOR__"`
+)
 
 func main() {
 	dir := flag.String("dir", "quickstart/conformance", "fixture directory (holds seed/ and receives keys/)")
@@ -73,6 +88,10 @@ func main() {
 	publicJSON, err := json.Marshal(public)
 	must(err, "client public jwks")
 
+	caPEM := writeMTLSPKI(keysDir)
+	anchorJSON, err := json.Marshal(caPEM)
+	must(err, "trust anchor json")
+
 	templates, err := filepath.Glob(filepath.Join(*dir, "seed", "*.json.tmpl"))
 	must(err, "seed templates")
 	if len(templates) == 0 {
@@ -81,14 +100,77 @@ func main() {
 	for _, tmpl := range templates {
 		raw, err := os.ReadFile(tmpl)
 		must(err, "read "+tmpl)
-		if !strings.Contains(string(raw), jwksPlaceholder) {
-			log.Fatalf("%s has no %s placeholder", tmpl, jwksPlaceholder)
+		if !strings.Contains(string(raw), jwksPlaceholder) && !strings.Contains(string(raw), anchorPlaceholder) {
+			log.Fatalf("%s has neither %s nor %s", tmpl, jwksPlaceholder, anchorPlaceholder)
 		}
 		rendered := strings.ReplaceAll(string(raw), jwksPlaceholder, string(publicJSON))
+		rendered = strings.ReplaceAll(rendered, anchorPlaceholder, string(anchorJSON))
 		write(strings.TrimSuffix(tmpl, ".tmpl"), []byte(rendered), 0o644)
 	}
 
-	fmt.Printf("keygen: wrote %s/{shyntr.env,client.jwk.json} and %d seed file(s); client kid %s\n", keysDir, len(templates), ClientKeyID)
+	fmt.Printf("keygen: wrote %s/{shyntr.env,client.jwk.json,mtls-*} and %d seed file(s); client kid %s\n", keysDir, len(templates), ClientKeyID)
+}
+
+// writeMTLSPKI writes the test PKI for tls_client_auth and returns the CA PEM:
+//   - mtls-ca.pem: the CA (the client's trust anchor; the suite trusts it for the
+//     listener too);
+//   - mtls-client.pem / mtls-client.key: the client certificate (clientAuth, URI SAN
+//     MTLSClientSAN), read by the suite only (0600);
+//   - mtls-server.pem / mtls-server.key: the listener certificate (serverAuth,
+//     localhost and 127.0.0.1). They are mounted read-only into the container, which
+//     runs as another user, so they are 0644. They are throwaway, per-run test keys.
+func writeMTLSPKI(keysDir string) string {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err, "mtls ca key")
+	now := time.Now()
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Shyntr conformance test CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(7 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	must(err, "mtls ca")
+	ca, err := x509.ParseCertificate(caDER)
+	must(err, "mtls ca parse")
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	write(filepath.Join(keysDir, "mtls-ca.pem"), []byte(caPEM), 0o644)
+
+	san, err := url.Parse(MTLSClientSAN)
+	must(err, "client san")
+	issue := func(name string, tmpl *x509.Certificate, keyMode os.FileMode) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		must(err, name+" key")
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
+		must(err, name+" certificate")
+		keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+		must(err, name+" key der")
+		write(filepath.Join(keysDir, name+".pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+		write(filepath.Join(keysDir, name+".key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), keyMode)
+	}
+	issue("mtls-client", &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "conformance mTLS agent"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(7 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{san},
+	}, 0o600)
+	issue("mtls-server", &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(7 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}, 0o644)
+	return caPEM
 }
 
 func b64PEM(blockType string, der []byte) string {
