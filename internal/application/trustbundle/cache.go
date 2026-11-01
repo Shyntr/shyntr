@@ -48,6 +48,10 @@ type Options struct {
 	MaxEntries int
 	// Now is the clock (time.Now when nil).
 	Now func() time.Time
+	// OnRefreshError, when set, is told about every failed fetch or parse: the
+	// tenant, the bundle URI, the cause, and whether a last good bundle is still
+	// held. Client-facing errors carry no cause, so this is where operators see it.
+	OnRefreshError func(tenantID, uri string, err error, haveLastGood bool)
 }
 
 type cacheKey struct {
@@ -234,6 +238,9 @@ func (c *Cache) store(key cacheKey, bundle *Bundle, fetchErr error) {
 	if fetchErr != nil {
 		entry.lastErr = fetchErr
 		entry.nextFetch = now.Add(c.opts.MinRefresh)
+		if c.opts.OnRefreshError != nil {
+			c.opts.OnRefreshError(key.tenantID, key.uri, fetchErr, entry.bundle != nil)
+		}
 		return
 	}
 	entry.bundle = bundle

@@ -1224,6 +1224,11 @@ func runServer() {
 		MinRefresh:   cfg.SPIFFEBundleMinRefresh,
 		MaxRefresh:   cfg.SPIFFEBundleMaxRefresh,
 		MaxStaleness: cfg.SPIFFEBundleMaxStaleness,
+		OnRefreshError: func(tenantID, uri string, err error, haveLastGood bool) {
+			logger.Log.Warn("SPIFFE trust bundle refresh failed",
+				zap.String("tenant_id", tenantID), zap.String("bundle_uri", uri),
+				zap.Bool("serving_last_good_bundle", haveLastGood), zap.Error(err))
+		},
 	})
 	provider := utils2.NewProvider(db, fositeConfig, keyMgr, clientRepository, jtiRepository,
 		utils2.WithClockSkew(cfg.ClockSkew), utils2.WithTrustBundles(trustBundles))

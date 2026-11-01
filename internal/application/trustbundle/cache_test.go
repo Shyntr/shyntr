@@ -210,15 +210,37 @@ func TestCache_StaleBundleWithinTheLimitThenFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 
 	f.set(nil, errors.New("endpoint down"))
+	var reported []bool
+	c = trustbundle.NewCache(f, trustbundle.Options{
+		MinRefresh: time.Minute, MaxRefresh: time.Hour, MaxStaleness: 24 * time.Hour, Now: clk.Now,
+		OnRefreshError: func(tenantID, u string, err error, haveLastGood bool) {
+			assert.Equal(t, "tenant-a", tenantID)
+			assert.Equal(t, uri, u)
+			assert.Error(t, err)
+			reported = append(reported, haveLastGood)
+		},
+	})
+	_, err = c.Authorities(context.Background(), "tenant-a", uri)
+	require.ErrorIs(t, err, trustbundle.ErrUnavailable)
+	assert.Equal(t, []bool{false}, reported, "a failure without a last good bundle is reported")
+	f.set(bundleJSON(t, 3600, x509Key(a.Cert)), nil)
+	clk.Advance(time.Minute)
+	_, err = c.Authorities(context.Background(), "tenant-a", uri)
+	require.NoError(t, err)
+	f.set(nil, errors.New("endpoint down"))
+	calls := f.calls.Load()
+
 	clk.Advance(2 * time.Hour)
 	got, err := c.Authorities(context.Background(), "tenant-a", uri)
 	require.NoError(t, err, "the last good bundle is used while within the staleness limit")
 	assert.True(t, got[0].Equal(a.Cert))
 
+	assert.Equal(t, []bool{false, true}, reported, "a failure with a last good bundle is reported as such")
+
 	clk.Advance(30 * time.Second)
 	_, err = c.Authorities(context.Background(), "tenant-a", uri)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), f.calls.Load(), "retries wait MinRefresh after a failure")
+	assert.Equal(t, calls+1, f.calls.Load(), "retries wait MinRefresh after a failure")
 
 	clk.Advance(22*time.Hour + time.Minute)
 	_, err = c.Authorities(context.Background(), "tenant-a", uri)

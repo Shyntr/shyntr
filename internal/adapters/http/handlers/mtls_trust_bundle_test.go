@@ -110,15 +110,17 @@ func TestOIDCE2E_MTLS_TrustBundleRotation(t *testing.T) {
 	t.Cleanup(endpoint.srv.Close)
 
 	// tenant-a's own spiffe_bundle_fetch policy: the endpoint is on loopback, which
-	// the seeded global policy refuses.
+	// the seeded global policy refuses. The false flags are written by a second
+	// statement: the GORM model's default:true would turn them into true on Create
+	// (the same work-around database.go uses for the LDAP policy).
 	require.NoError(t, env.db.Create(&models.OutboundPolicyGORM{
 		ID: "tenant-a-spiffe-bundle", TenantID: "tenant-a", Name: "tenant-a bundles",
 		Target: string(model.OutboundTargetSPIFFEBundle), Enabled: true,
 		AllowedSchemesJSON: `["https"]`, AllowedHostPatternsJSON: `["127.0.0.1"]`, AllowedPathPatternsJSON: `["/*"]`,
-		AllowedPortsJSON: `[]`, BlockPrivateIPs: true, BlockLoopbackIPs: false, BlockLinkLocalIPs: true,
-		BlockMulticastIPs: true, BlockLocalhostNames: true, DisableRedirects: true, RequireDNSResolve: false,
-		RequestTimeoutSeconds: 5, MaxResponseBytes: 64 << 10,
+		AllowedPortsJSON: `[]`, RequestTimeoutSeconds: 5, MaxResponseBytes: 64 << 10,
 	}).Error)
+	require.NoError(t, env.db.Model(&models.OutboundPolicyGORM{}).Where("id = ?", "tenant-a-spiffe-bundle").
+		Updates(map[string]interface{}{"block_loopback_ips": false, "require_dns_resolve": false}).Error)
 
 	guard := security.NewOutboundGuard(repository.NewOutboundPolicyRepository(env.db), false)
 	fetcher := &bundlefetch.Fetcher{Guard: guard, Client: func(ctx context.Context, tenantID string, policy *model.OutboundPolicy) *http.Client {
